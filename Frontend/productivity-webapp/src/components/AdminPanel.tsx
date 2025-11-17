@@ -1,0 +1,4553 @@
+import React, { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
+import AdminLogin from './AdminLogin';
+
+const API_BASE_URL = 'http://localhost:7001/api';
+
+interface Employee {
+  id: number;
+  name: string;
+  cardNumber: string;
+  department: string;
+  currentMachine?: string;
+  workStartTime?: string;
+  workEndTime?: string;
+  totalWorkTime?: string;
+  sessionStartTime?: string; // ISO string formatında
+  clockInTime?: string; // Sabah kart okutma zamanı
+  isActive: boolean;
+}
+
+interface Machine {
+  id: number;
+  name: string;
+  code: string;
+  isRunning: boolean;
+  isConnected?: boolean;
+  assignedEmployee?: string;
+  workStartTime?: string;
+  status: string;
+  speed?: number;
+  productionCount?: number;
+  // Hedef üretim alanları (backend: DailyTargetProduction/HourlyTargetProduction -> camelCase JSON)
+  dailyTargetProduction?: number;
+  hourlyTargetProduction?: number;
+}
+
+interface WorkSession {
+  id: number;
+  employeeId: number;
+  employeeName: string;
+  machineId: number;
+  machineName: string;
+  startTime: string;
+  endTime?: string;
+  duration: string;
+  workType?: string;
+  productName?: string;
+  packagingType?: string;
+  tailoringStationId?: number;
+  packagingStationId?: number;
+  productionCount?: number;
+}
+
+interface ProductionOrder {
+  id: number;
+  orderCode: string;
+  productName: string;
+  machineId: number;
+  machineName: string;
+  plannedQuantity: number;
+  plannedEmployeeCount: number;
+  dailyTargetQuantity: number;
+  actualQuantity: number;
+  startDate: string;
+  endDate: string;
+  actualStartDate?: string;
+  actualEndDate?: string;
+  status: 'Planned' | 'InProgress' | 'Completed' | 'Cancelled';
+  notes?: string;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt?: string;
+  progress: number;
+  workSessionCount?: number;
+}
+
+interface TailoringStation {
+  id: number;
+  name: string;
+  productName?: string;
+  plannedEmployeeCount: number;
+  plannedQuantity: number;
+  dailyTargetQuantity: number; // Günlük hedef
+  currentEmployees?: number;
+  currentQuantity?: number;
+  status: string; // "Planned", "InProgress", "Completed"
+  isActive: boolean;
+  startDate: string;
+  endDate: string; // Artık zorunlu
+  utilizationPercent?: number;
+  completionPercent?: number;
+}
+
+interface PackagingStation {
+  id: number;
+  name: string;
+  productName: string;
+  plannedEmployeeCount: number;
+  plannedQuantity: number;
+  currentEmployees?: number;
+  currentQuantity?: number; // Gerçekleşen miktar
+  packagedQuantity?: number;
+  dailyTargetQuantity?: number; // Günlük hedef
+  packagingDistribution?: Array<{type: string; count: number}>;
+  availablePackagingTypes?: string;
+  status: string; // "Planned", "InProgress", "Completed"
+  isActive: boolean;
+  startDate: string;
+  endDate?: string;
+  utilizationPercent?: number;
+  completionPercent?: number;
+}
+
+// Vardiya arayüzü (frontend)
+interface ShiftFE {
+  id: number;
+  name: string;
+  startTime: string; // HH:mm:ss veya HH:mm
+  endTime: string;   // HH:mm:ss veya HH:mm
+  description?: string;
+  isActive: boolean;
+  breaks?: ShiftBreakFE[]; // Vardiya molaları
+}
+
+interface ShiftBreakFE {
+  id?: number;
+  shiftId?: number;
+  name: string;
+  startTime: string; // HH:mm:ss
+  endTime: string;   // HH:mm:ss
+  durationHours?: number;
+  isActive: boolean;
+}
+
+const AdminPanel: React.FC = () => {
+  const navigate = useNavigate();
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [employees, setEmployees] = useState<Employee[]>([]);
+  const [machines, setMachines] = useState<Machine[]>([]);
+  const [workSessions, setWorkSessions] = useState<WorkSession[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+  const [selectedMachineId, setSelectedMachineId] = useState<number | null>(null);
+  const [selectedMachineName, setSelectedMachineName] = useState<string>('');
+  const [machineEmployees, setMachineEmployees] = useState<any[]>([]);
+  const [showAllSessions, setShowAllSessions] = useState<boolean>(true);
+  const [endedSessions, setEndedSessions] = useState<any[]>([]);
+  const [activeTab, setActiveTab] = useState<'employees' | 'machines' | 'management' | 'reports' | 'reportCharts' | 'efficiency' | 'planning'>('employees');
+  const [activeReportSubTab, setActiveReportSubTab] = useState<'daily' | 'performance' | 'machine-usage' | 'efficiency-analysis'>('daily');
+  const [showReportSubMenu, setShowReportSubMenu] = useState(false);
+  const [activeReportChartSubTab, setActiveReportChartSubTab] = useState<'machine-charts' | 'employee-charts' | 'production-charts' | 'tailoring-charts' | 'packaging-charts'>('machine-charts');
+  
+  const [showReportChartSubMenu, setShowReportChartSubMenu] = useState(false);
+  // Yönetim alt menü görünürlüğü
+  const [showManagementSubMenu, setShowManagementSubMenu] = useState(false);
+  // Yönetim alt sekmesi
+  const [managementSubTab, setManagementSubTab] = useState<'machine' | 'employee'>('machine');
+  
+  // Planlama alt menü görünürlüğü
+  const [showPlanningSubMenu, setShowPlanningSubMenu] = useState(false);
+  // Planlama alt sekmesi
+  const [planningSubTab, setPlanningSubTab] = useState<'productionOrders' | 'tailoringStations' | 'packagingStations'>('productionOrders');
+  
+  // Üretim Emirleri state'leri
+  const [productionOrders, setProductionOrders] = useState<ProductionOrder[]>([]);
+  const [orderFilter, setOrderFilter] = useState<'all' | 'Planned' | 'InProgress' | 'Completed'>('all');
+  const [showOrderForm, setShowOrderForm] = useState(false);
+  const [editingOrder, setEditingOrder] = useState<ProductionOrder | null>(null);
+  const [viewingOrderDetail, setViewingOrderDetail] = useState<number | null>(null);
+  const [orderDetail, setOrderDetail] = useState<any>(null);
+  const [tailoringDetail, setTailoringDetail] = useState<any>(null); // YENİ: Terzilik detay
+  const [packagingDetail, setPackagingDetail] = useState<any>(null); // YENİ: Paketleme detay
+
+  // Vardiya CRUD state'leri
+  const [shifts, setShifts] = useState<ShiftFE[]>([]);
+  const [newShift, setNewShift] = useState<{ name: string; start: string; end: string; description?: string }>({ name: '', start: '08:00', end: '16:00', description: '' });
+  const [editRows, setEditRows] = useState<Record<number, { name: string; start: string; end: string; description?: string }>>({});
+  const [isSavingShift, setIsSavingShift] = useState(false);
+  const [showNewShift, setShowNewShift] = useState(false);
+  const [togglingShiftId, setTogglingShiftId] = useState<number | null>(null);
+  const [editingShift, setEditingShift] = useState<ShiftFE | null>(null);
+  const [showShiftBreaksModal, setShowShiftBreaksModal] = useState(false);
+  const [shiftBreaks, setShiftBreaks] = useState<ShiftBreakFE[]>([]);
+  const [newBreak, setNewBreak] = useState<{ name: string; start: string; end: string }>({ name: '', start: '12:00', end: '13:00' });
+
+  // Terzilik İstasyonları state'leri
+  const [tailoringStations, setTailoringStations] = useState<TailoringStation[]>([]);
+  const [showTailoringForm, setShowTailoringForm] = useState(false);
+  const [editingTailoring, setEditingTailoring] = useState<TailoringStation | null>(null);
+  const [tailoringFilter, setTailoringFilter] = useState<'all' | 'Planned' | 'InProgress' | 'Completed'>('all');
+
+  // Paketleme İstasyonları state'leri
+  const [packagingStations, setPackagingStations] = useState<PackagingStation[]>([]);
+  const [packagingFilter, setPackagingFilter] = useState<'all' | 'Planned' | 'InProgress' | 'Completed'>('all');
+  const [showPackagingForm, setShowPackagingForm] = useState(false);
+  const [editingPackaging, setEditingPackaging] = useState<PackagingStation | null>(null);
+
+  // Makine CRUD state'leri
+  const [showMachineForm, setShowMachineForm] = useState(false);
+  const [editingMachine, setEditingMachine] = useState<Machine | null>(null);
+
+  // Verimlilik analizi filtreleri
+  const [efficiencyFilters, setEfficiencyFilters] = useState({
+    startDate: '2024-01-15',
+    endDate: '2024-01-21',
+    analysisType: 'employee' // 'employee' veya 'machine'
+  });
+  const [showEfficiencyData, setShowEfficiencyData] = useState(false);
+
+  // Helpers
+  const toApiTime = (hhmm: string) => (hhmm.length === 5 ? `${hhmm}:00` : hhmm);
+  const fromApiTimeToHHMM = (t: string) => {
+    // Beklenen format HH:mm[:ss]
+    const parts = t.split(':');
+    if (parts.length >= 2) return `${parts[0].padStart(2, '0')}:${parts[1].padStart(2, '0')}`;
+    return t;
+  };
+
+  // API tarihlerini UTC varsayarak doğru parse et (Z yoksa ekle)
+   const parseApiDate = (val: any) => {
+    const s = typeof val === 'string' ? val : '';
+    if (!s) return new Date();
+    const hasTZ = /Z$/i.test(s) || /[\+\-]\d{2}:?\d{2}$/.test(s);
+    return new Date(hasTZ ? s : (s + 'Z'));
+  }
+
+  const formatDateTimeTR = (val: any) => {
+    const d = parseApiDate(val);
+    return d.toLocaleString('tr-TR', {
+      day: '2-digit', month: '2-digit', year: 'numeric',
+      hour: '2-digit', minute: '2-digit'
+    });
+  };
+
+  const formatDurationHHMMSS = (start: any, end: any) => {
+    if (!start || !end) return '-';
+    const s = parseApiDate(start).getTime();
+    const e = parseApiDate(end).getTime();
+    const diff = Math.max(0, e - s);
+    const hours = Math.floor(diff / (1000 * 60 * 60));
+    const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
+    const seconds = Math.floor((diff % (1000 * 60)) / 1000);
+    return `${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
+  };
+
+  useEffect(() => {
+    const authStatus = localStorage.getItem('adminAuth');
+    if (authStatus === 'true') {
+      setIsAuthenticated(true);
+      loadDashboardData();
+    } else {
+      setLoading(false);
+    }
+  }, []);
+
+  // Gerçek zamanlı sayaç güncelleme (aktif oturumlardan tabloyu sıfırdan kur)
+  useEffect(() => {
+    const interval = setInterval(async () => {
+      try {
+        const [activeSessionsRes, employeesRes, machinesRes, activeClockInsRes] = await Promise.all([
+          fetch('http://localhost:7001/api/worksessions/active'),
+          fetch('http://localhost:7001/api/employees'),
+          fetch('http://localhost:7001/api/machines'),
+          fetch('http://localhost:7001/api/employeeclockins/active'), // ClockIn'leri de al
+          fetch('http://localhost:7001/api/worksessions/ended')
+        ]);
+
+        if (!activeSessionsRes.ok || !employeesRes.ok || !machinesRes.ok) return;
+
+        const [activeSessions, employeesAll, machinesAll, activeClockIns] = await Promise.all([
+          activeSessionsRes.json(), employeesRes.json(), machinesRes.json(), 
+          activeClockInsRes.ok ? activeClockInsRes.json() : []
+        ]);
+
+        // SADECE KART OKUTMUŞ ÇALIŞANLARI GÖSTER (ClockIn olanlar)
+        const clockedInEmployeeIds = new Set(activeClockIns.map((ci: any) => ci.employeeId));
+        const clockInMap = new Map(activeClockIns.map((ci: any) => [ci.employeeId, ci.clockInTime]));
+        
+        const allEmployees: Employee[] = employeesAll
+          .filter((emp: any) => clockedInEmployeeIds.has(emp.id)) // Sadece ClockIn yapmış olanlar
+          .map((emp: any) => {
+            const activeSession = activeSessions.find((s: any) => (s.employeeId ?? s.EmployeeId) === emp.id);
+            const machineId = activeSession ? (activeSession.machineId ?? activeSession.MachineId) : undefined;
+            const mac = machineId ? machinesAll.find((m: any) => m.id === machineId) : undefined;
+            const clockInTime = clockInMap.get(emp.id);
+            
+            return {
+              id: emp.id,
+              name: emp.name,
+              cardNumber: emp.cardNumber,
+              department: emp.department,
+              currentMachine: mac?.name,
+              workStartTime: activeSession ? parseApiDate(activeSession.startTime ?? activeSession.StartTime).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }) : undefined,
+              workEndTime: undefined,
+              totalWorkTime: '00:00:00',
+              sessionStartTime: activeSession ? (activeSession.startTime ?? activeSession.StartTime) : undefined,
+              clockInTime: clockInTime, // Sabah kart okutma zamanı
+              isActive: !!activeSession, // Aktif WorkSession varsa "Çalışıyor", yoksa "Boşta"
+            } as Employee;
+          });
+
+        setMachines(machinesAll);
+        setEmployees(allEmployees);
+        setWorkSessions(activeSessions); // ÖNEMLİ: workSessions state'ini güncelle!
+
+        if (showAllSessions) {
+          const endedRes = await fetch('http://localhost:7001/api/worksessions/ended');
+          if (endedRes.ok) setEndedSessions(await endedRes.json());
+        }
+      } catch (error) {
+        console.error('Error updating employee status:', error);
+      }
+    }, 5000); // 5 saniyede bir güncelle
+
+    return () => clearInterval(interval);
+  }, []);
+
+  // endedSessions artık loadDashboardData'da yükleniyor
+
+  // Üretim emirlerini yükle
+  useEffect(() => {
+    if (activeTab === 'planning' && planningSubTab === 'productionOrders') {
+      loadProductionOrders();
+    }
+  }, [activeTab, planningSubTab, orderFilter]);
+
+  // Terzilik istasyonlarını yükle
+  useEffect(() => {
+    if (activeTab === 'planning' && planningSubTab === 'tailoringStations') {
+      loadTailoringStations();
+    }
+  }, [activeTab, planningSubTab]);
+
+  // Paketleme istasyonlarını yükle
+  useEffect(() => {
+    if (activeTab === 'planning' && planningSubTab === 'packagingStations') {
+      loadPackagingStations();
+    }
+  }, [activeTab, planningSubTab]);
+
+  // Vardiya CRUD functions
+  const loadShifts = async () => {
+    try {
+      const res = await fetch('http://localhost:7001/api/shifts');
+      if (res.ok) {
+        const data = await res.json();
+        const mapped: ShiftFE[] = data.map((s: any) => ({
+          id: s.id,
+          name: s.name,
+          startTime: typeof s.startTime === 'string' ? s.startTime : `${String(s.startTime?.hour ?? '08').padStart(2, '0')}:${String(s.startTime?.minute ?? '00').padStart(2, '0')}:00`,
+          endTime: typeof s.endTime === 'string' ? s.endTime : `${String(s.endTime?.hour ?? '16').padStart(2, '0')}:${String(s.endTime?.minute ?? '00').padStart(2, '0')}:00`,
+          description: s.description,
+          isActive: s.isActive ?? true
+        }));
+        setShifts(mapped);
+      } else {
+        setError('Vardiyalar alınamadı');
+      }
+    } catch (e) {
+      setError('Vardiyalar yüklenirken hata oluştu');
+    }
+  };
+  
+  // Vardiya molalarını yükle
+  const loadShiftBreaks = async (shiftId: number) => {
+    try {
+      const res = await fetch(`http://localhost:7001/api/shiftbreaks/shift/${shiftId}`);
+      if (res.ok) {
+        const data = await res.json();
+        const mapped: ShiftBreakFE[] = data.map((b: any) => ({
+          id: b.id,
+          shiftId: b.shiftId,
+          name: b.name,
+          startTime: b.startTime,
+          endTime: b.endTime,
+          durationHours: b.durationHours,
+          isActive: b.isActive
+        }));
+        setShiftBreaks(mapped);
+      }
+    } catch (e) {
+      console.error('Molalar yüklenemedi:', e);
+    }
+  };
+  
+  // Molalar modalı açıldığında molaları yükle
+  useEffect(() => {
+    if (showShiftBreaksModal && editingShift) {
+      loadShiftBreaks(editingShift.id);
+    }
+  }, [showShiftBreaksModal, editingShift]);
+
+  const createShift = async () => {
+    if (!newShift.name.trim()) { setError('Vardiya adı gerekli'); return; }
+    if (!newShift.start || !newShift.end) { setError('Başlangıç ve bitiş saatleri gerekli'); return; }
+    setIsSavingShift(true);
+    try {
+      const body = {
+        name: newShift.name.trim(),
+        startTime: toApiTime(newShift.start),
+        endTime: toApiTime(newShift.end),
+        description: newShift.description || '',
+        breakName: newBreak.name || null,
+        breakStartTime: newBreak.start ? newBreak.start + ':00' : null,
+        breakEndTime: newBreak.end ? newBreak.end + ':00' : null
+      };
+      const res = await fetch('http://localhost:7001/api/shifts', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+      });
+      if (res.ok) {
+        setSuccess('Vardiya oluşturuldu');
+        setNewShift({ name: '', start: '08:00', end: '16:00', description: '' });
+        setNewBreak({ name: '', start: '12:00', end: '13:00' });
+        await loadShifts();
+      } else {
+        const msg = await res.text(); setError(`Vardiya oluşturma başarısız: ${msg}`);
+      }
+    } catch (e) {
+      setError('Vardiya oluştururken hata oluştu');
+    } finally { setIsSavingShift(false); }
+  };
+
+  const startEditShift = async (s: ShiftFE) => {
+    setEditRows(prev => ({ ...prev, [s.id]: { name: s.name, start: fromApiTimeToHHMM(s.startTime), end: fromApiTimeToHHMM(s.endTime), description: s.description || '' } }));
+    // Vardiya molalarını yükle
+    await loadShiftBreaks(s.id);
+  };
+
+  const cancelEditShift = (id: number) => {
+    setEditRows(prev => { const c = { ...prev }; delete c[id]; return c; });
+    setShiftBreaks([]);
+  };
+
+  const saveShift = async (id: number) => {
+    const row = editRows[id];
+    if (!row) return;
+    if (!row.name.trim() || !row.start || !row.end) { setError('Ad, başlangıç ve bitiş zorunlu'); return; }
+    setIsSavingShift(true);
+    try {
+      // isActive değişikliği ayrı toggledan gelir; burada sadece temel alanlar güncellenir
+      const body = { name: row.name.trim(), startTime: toApiTime(row.start), endTime: toApiTime(row.end), description: row.description || '', isActive: shifts.find(s => s.id === id)?.isActive ?? true };
+      const res = await fetch(`http://localhost:7001/api/shifts/${id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      if (res.ok) {
+        setSuccess('Vardiya güncellendi');
+        cancelEditShift(id);
+        await loadShifts();
+      } else {
+        const msg = await res.text(); setError(`Güncelleme başarısız: ${msg}`);
+      }
+    } catch (e) { setError('Vardiya güncellenirken hata'); }
+    finally { setIsSavingShift(false); }
+  };
+
+  const deleteShift = async (id: number) => {
+    if (!confirm('Bu vardiyayı silmek istiyor musunuz?')) return;
+    try {
+      const res = await fetch(`http://localhost:7001/api/shifts/${id}`, { method: 'DELETE' });
+      if (res.ok) { 
+        setSuccess('Vardiya silindi'); 
+        await loadShifts(); 
+      } else { 
+        const errorText = await res.text(); 
+        console.error('Vardiya silme hatası:', errorText);
+        setError(`Silme başarısız: ${errorText}`); 
+      }
+    } catch (e) { 
+      console.error('Vardiya silme exception:', e);
+      setError('Vardiya silinirken hata'); 
+    }
+  };
+
+  // Yönetim sekmesi görünür olduğunda vardiyaları yükle
+  useEffect(() => {
+    if (activeTab === 'management') {
+      loadShifts();
+    }
+  }, [activeTab, managementSubTab]);
+
+  const handleLogout = () => {
+    localStorage.removeItem('adminAuth');
+    localStorage.removeItem('adminUser');
+    setIsAuthenticated(false);
+    navigate('/admin');
+  };
+
+  const loadDashboardData = async () => {
+    setLoading(true);
+    try {
+      // Gerçek API çağrıları
+      const [employeesResponse, machinesResponse, activeClockInsResponse] = await Promise.all([
+        fetch('http://localhost:7001/api/employees'),
+        fetch('http://localhost:7001/api/machines'),
+        fetch('http://localhost:7001/api/employeeclockins/active')
+      ]);
+
+      if (employeesResponse.ok && machinesResponse.ok) {
+        const employeesData = await employeesResponse.json();
+        const machinesData = await machinesResponse.json();
+        const activeClockIns = activeClockInsResponse.ok ? await activeClockInsResponse.json() : [];
+        
+        // Aktif WorkSession'ları al
+        const activeSessionsResponse = await fetch('http://localhost:7001/api/worksessions/active');
+        const activeSessions = activeSessionsResponse.ok ? await activeSessionsResponse.json() : [];
+
+        // Sonlanan WorkSession'ları al (son 7 gün)
+        const endDate = new Date();
+        const startDate = new Date();
+        startDate.setDate(startDate.getDate() - 7);
+        const endedSessionsResponse = await fetch(`http://localhost:7001/api/worksessions/ended?start=${startDate.toISOString()}&end=${endDate.toISOString()}`);
+        const endedSessions = endedSessionsResponse.ok ? await endedSessionsResponse.json() : [];
+        setEndedSessions(endedSessions);
+
+        // SADECE KART OKUTMUŞ ÇALIŞANLARI GÖSTER (ClockIn olanlar)
+        const clockedInEmployeeIds = new Set(activeClockIns.map((ci: any) => ci.employeeId));
+        const clockInMap = new Map(activeClockIns.map((ci: any) => [ci.employeeId, ci.clockInTime]));
+        
+        const employeesWithStatus = employeesData
+          .filter((employee: any) => clockedInEmployeeIds.has(employee.id)) // Sadece ClockIn yapmış olanlar
+          .map((employee: any) => {
+            const activeSession = activeSessions.find((session: any) => session.employeeId === employee.id || session.EmployeeId === employee.id);
+            const activeMachineId = activeSession ? (activeSession.machineId ?? activeSession.MachineId) : undefined;
+            const activeMachine = activeMachineId ? machinesData.find((m: any) => m.id === activeMachineId) : undefined;
+            const clockInTime = clockInMap.get(employee.id);
+
+            return {
+              id: employee.id,
+              name: employee.name,
+              cardNumber: employee.cardNumber,
+              department: employee.department,
+              currentMachine: activeMachine ? activeMachine.name : undefined,
+              workStartTime: activeSession ? parseApiDate(activeSession.startTime ?? activeSession.StartTime).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }) : undefined,
+              workEndTime: activeSession ? undefined : undefined,
+              totalWorkTime: '00:00:00',
+              sessionStartTime: activeSession ? (activeSession.startTime ?? activeSession.StartTime) : undefined,
+              clockInTime: clockInTime, // Sabah kart okutma zamanı
+              isActive: !!activeSession // Aktif WorkSession varsa "Çalışıyor", yoksa "Boşta"
+            } as Employee;
+          });
+
+        // SADECE KART OKUTMUŞ ÇALIŞANLARI listele
+        setEmployees(employeesWithStatus);
+        // WorkSessions state'ini güncelle
+        setWorkSessions(activeSessions);
+        // Makine listesini PLC durumu ile zenginleştir
+        let enriched = machinesData as any[];
+        try {
+          const plcRes = await fetch('http://localhost:7001/api/plc/machines');
+          if (plcRes.ok) {
+            const plc = await plcRes.json();
+            enriched = machinesData.map((m: any) => {
+              const p = plc.find((x: any) => x.machineId === m.id);
+              return {
+                ...m,
+                isRunning: p ? p.isRunning : false,
+                isConnected: p ? p.isConnected : false
+              };
+            });
+          }
+        } catch { /* ignore */ }
+        setMachines(enriched as any);
+        // Günlük başlangıç/bitiş pencerelerini yükle
+      } 
+    } catch (err) {
+      setError('Veriler yüklenirken hata oluştu.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+
+  // PLC durumlarını periyodik güncelle (her sekmede çalışsın - popup için)
+  useEffect(() => {
+    
+    const interval = setInterval(async () => {
+      try {
+        const res = await fetch('http://localhost:7001/api/plc/machines');
+        if (res.ok) {
+          const plc = await res.json();
+          setMachines(prev => {
+            const updated = prev.map(m => {
+              const p = plc.find((x: any) => x.machineId === m.id);
+              if (!p) return m;
+              
+              // Durum değişikliği algılaması
+              const wasRunning = m.isRunning;
+              const isNowRunning = p.isRunning;
+              
+              // Makine durduğunda popup aç - KALDIRILDI: Sadece WorkerInterface'te olmalı
+              
+              return { 
+                ...m, 
+                isRunning: p.isRunning, 
+                isConnected: p.isConnected 
+              } as any;
+            });
+            
+            return updated;
+          });
+        }
+      } catch (error) { 
+        console.error('PLC fetch error:', error); // Debug log
+      }
+    }, 1000); // 1 saniyeye düşürdük - anlık güncelleme
+    
+    return () => clearInterval(interval);
+  }, [activeTab]);
+
+  const formatTime = (isoString: string) => {
+    return new Date(isoString).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+  };
+
+  // Gerçek zamanlı çalışma süresi hesaplama
+  const calculateRealTimeWorkDuration = (employee: Employee) => {
+    if (!employee.isActive || !employee.sessionStartTime) {
+      return employee.totalWorkTime || '00:00:00';
+    }
+    
+    const startTime = parseApiDate(employee.sessionStartTime).getTime();
+    const now = new Date().getTime();
+    const diff = now - startTime;
+    
+    const hours = Math.floor(diff / (1000 * 60 * 60));
+    const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
+    const seconds = Math.floor((diff % (1000 * 60)) / 1000);
+    
+    return `${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
+  };
+
+  const handleEfficiencyFilterChange = (field: string, value: string) => {
+    setEfficiencyFilters(prev => ({
+      ...prev,
+      [field]: value
+    }));
+  };
+
+  const generateEfficiencyReport = () => {
+    setShowEfficiencyData(true);
+    setSuccess(`Verimlilik raporu oluşturuldu: ${efficiencyFilters.startDate} - ${efficiencyFilters.endDate} (${efficiencyFilters.analysisType === 'employee' ? 'Çalışan' : 'Makine'} bazlı)`);
+  };
+
+  const viewMachineEmployees = async (machineId: number, machineName: string) => {
+    setSelectedMachineId(machineId);
+    setSelectedMachineName(machineName);
+    try {
+      // Sadece aktif (EndTime null) oturumlar ve isim eşlemesi
+      const [activeRes, employeesRes] = await Promise.all([
+        fetch('http://localhost:7001/api/worksessions/active'),
+        fetch('http://localhost:7001/api/employees')
+      ]);
+      if (!activeRes.ok || !employeesRes.ok) { setMachineEmployees([]); return; }
+      const [activeSessions, employeesAll] = await Promise.all([activeRes.json(), employeesRes.json()]);
+      const onMachine = activeSessions.filter((s: any) => (s.machineId ?? s.MachineId) === machineId);
+      const rows = onMachine.map((s: any) => {
+        const emp = employeesAll.find((e: any) => e.id === (s.employeeId ?? s.EmployeeId));
+        return { id: s.id ?? s.Id, employeeName: emp?.name ?? s.employee?.name ?? '-' };
+      });
+      setMachineEmployees(rows);
+    } catch (error) {
+      console.error('Error fetching machine employees:', error);
+      setMachineEmployees([]);
+    }
+  };
+
+  const getStatusColor = (status: string) => {
+    switch (status) {
+      case 'Çalışıyor': return '#28a745';
+      case 'Durdu': return '#dc3545';
+      case 'Arıza': return '#ffc107';
+      default: return '#6c757d';
+    }
+  };
+
+  // Makine duruş popup fonksiyonları - KALDIRILDI: Sadece WorkerInterface'te olmalı
+
+
+  const renderEmployeesTab = () => (
+    <div className="admin-content-section">
+      <h2>👥 Çalışan Durumları</h2>
+      <p className="report-description">Çalışanların güncel durumlarını ve mesai bilgilerini gösterir</p>
+      <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '1rem', gap: '1rem' }}>
+        <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+          <input type="checkbox" checked={showAllSessions} onChange={(e)=>setShowAllSessions(e.target.checked)} />
+          Tüm Mesaidekiler + Sonlanan Mesailer
+        </label>
+      </div>
+      
+      <div className="table-container">
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th>Çalışan</th>
+              <th>Departman</th>
+              <th>Kart No</th>
+              <th>Mesaiye Giriş</th>
+              <th>Durum</th>
+              <th>Mevcut Makine</th>
+              <th>Mevcut İstasyon</th>
+              <th>Ürün Grubu</th>
+              <th>İş Başlangıç</th>
+              <th>Bitiş</th>
+              <th>Toplam Çalışma Süresi</th>
+              <th>Üretim Miktarı</th>
+            </tr>
+          </thead>
+          <tbody>
+            {/* Aktifler - Sadece çalışanlar veya tümü */}
+            {employees
+              .filter(employee => {
+                const activeSession = workSessions.find((ws: any) => ws.employeeId === employee.id && !ws.endTime);
+                return showAllSessions || activeSession; // Tümü seçiliyse hepsi, değilse sadece aktif çalışanlar
+              })
+              .map(employee => {
+              const activeSession = workSessions.find((ws: any) => ws.employeeId === employee.id && !ws.endTime);
+              
+              // Makine veya istasyon adını belirle
+              const currentMachine = activeSession?.machineName || '-';
+              const currentStation = activeSession?.workType || '-';
+              const productGroup = activeSession?.productName || activeSession?.packagingType || '-';
+              
+              // Başlangıç ve bitiş zamanları
+              const startTime = employee.sessionStartTime || activeSession?.startTime;
+              const endTime = activeSession?.endTime;
+              
+              // Çalışma süresi hesapla
+              const workDuration = startTime ? (
+                endTime ? formatDurationHHMMSS(startTime, endTime) : 
+                formatDurationHHMMSS(startTime, new Date().toISOString())
+              ) : '-';
+              
+        return (
+              <tr key={employee.id}>
+                <td><strong>{employee.name}</strong></td>
+                <td>{employee.department}</td>
+                <td>{employee.cardNumber}</td>
+                <td>{employee.clockInTime ? formatDateTimeTR(employee.clockInTime) : '-'}</td>
+                <td>
+                  <span className={`status-badge ${activeSession ? 'active' : 'inactive'}`}>
+                    {activeSession ? '🟢 Çalışıyor' : '⚪ Boşta'}
+                  </span>
+                </td>
+                <td>{currentMachine}</td>
+                <td><span style={{fontWeight: 600}}>{currentStation}</span></td>
+                <td>{productGroup}</td>
+                <td>{startTime ? formatDateTimeTR(startTime) : '-'}</td>
+                <td>{endTime ? formatDateTimeTR(endTime) : (activeSession ? 'Devam ediyor' : '-')}</td>
+                <td><strong>{workDuration}</strong></td>
+                <td>{activeSession?.productionCount || '-'}</td>
+              </tr>
+              );
+            })}
+
+            {/* Sonlananlar (Tümü açıkken) */}
+            {showAllSessions && endedSessions.map((s:any, idx:number) => {
+              const currentMachine = s.machine?.name || s.machineName || '-';
+              const currentStation = s.workType || '-';
+              const productGroup = s.productName || s.packagingType || '-';
+              const cells = [
+                <td key="e"> <strong>{s.employee?.name || s.employeeName || '-'}</strong> </td>,
+                <td key="d">{s.employee?.department || '-'}</td>,
+                <td key="c">{s.employee?.cardNumber || '-'}</td>,
+                <td key="ci">-</td>,
+                <td key="st"><span className={`status-badge inactive`}>⚪ Pasif</span></td>,
+                <td key="m">{currentMachine}</td>,
+                <td key="w"><span style={{fontWeight: 600}}>{currentStation}</span></td>,
+                <td key="p">{productGroup}</td>,
+                <td key="s">{(s.startTime || s.StartTime) ? formatDateTimeTR(s.startTime ?? s.StartTime) : '-'}</td>,
+                <td key="en">{(s.endTime || s.EndTime) ? formatDateTimeTR(s.endTime ?? s.EndTime) : '-'}</td>,
+                <td key="du">{formatDurationHHMMSS(s.startTime ?? s.StartTime, s.endTime ?? s.EndTime)}</td>,
+                <td key="pc">{typeof s.productionCount === 'number' ? s.productionCount : (s.productionCount ?? '-')}</td>
+              ];
+              return (<tr key={`ended-${s.id || idx}`}>{cells}</tr>);
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+
+  const renderMachinesTab = () => (
+    <div className="admin-content-section">
+      <h2>🏭 Makine Durumları</h2>
+      <div className="table-container">
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th>Makine</th>
+              <th>Kod</th>
+              <th>Durum</th>
+              <th>İşlemler</th>
+            </tr>
+          </thead>
+          <tbody>
+            {machines.map(machine => (
+              <tr key={machine.id}>
+                <td><strong>{machine.name}</strong></td>
+                <td><code>{(machine as any).code ?? (machine as any).Code ?? '-'}</code></td>
+                <td>
+                  <span className="status-badge" style={{ backgroundColor: machine.isRunning ? '#28a745' : '#dc3545' }}>
+                    {machine.isRunning ? '🟢 Çalışıyor' : '🔴 Durdu'}
+                  </span>
+                </td>
+                <td>
+                  <button 
+                    className="btn btn-sm btn-primary"
+                    onClick={() => viewMachineEmployees(machine.id, machine.name)}
+                  >
+                    👥 Çalışanları Görüntüle
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Makine Çalışanları Modal */}
+      {selectedMachineId && (
+        <div className="modal-overlay">
+          <div className="modal-content">
+            <div className="modal-header">
+              <h3>🏭 {selectedMachineName} - Çalışanlar</h3>
+              <button 
+                className="btn btn-secondary"
+                onClick={() => {
+                  setSelectedMachineId(null);
+                  setSelectedMachineName('');
+                  setMachineEmployees([]);
+                }}
+              >
+                ✕ Kapat
+              </button>
+            </div>
+            
+            <div className="modal-body">
+              <div className="table-container">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Aktif Çalışan</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {machineEmployees.length === 0 && (
+                      <tr><td style={{ color: '#6c757d' }}>Aktif çalışan bulunmuyor.</td></tr>
+                    )}
+                    {machineEmployees.map((row, index) => (
+                      <tr key={row.id || index}>
+                        <td><strong>{row.employeeName}</strong></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
+  const renderShiftsTab = () => (
+    <div className="admin-content-section">
+      <h2>⏰ Vardiya Yönetimi</h2>
+      <div className="shift-controls">
+        <button className="btn btn-primary">+ Yeni Vardiya</button>
+        <button className="btn btn-secondary">Vardiya Şablonları</button>
+      </div>
+      <div className="shift-list">
+        <div className="shift-card">
+          <h4>Sabah Vardiyası</h4>
+          <p>08:00 - 16:00 | Günlük</p>
+          <span className="shift-status active">Aktif</span>
+        </div>
+        <div className="shift-card">
+          <h4>Akşam Vardiyası</h4>
+          <p>16:00 - 00:00 | Günlük</p>
+          <span className="shift-status inactive">Pasif</span>
+        </div>
+      </div>
+    </div>
+  );
+
+  const [reportStart, setReportStart] = useState<string>(new Date().toISOString().slice(0,10));
+  const [reportEnd, setReportEnd] = useState<string>(new Date().toISOString().slice(0,10));
+  const [machineReport, setMachineReport] = useState<any[]>([]);
+  const [employeeReport, setEmployeeReport] = useState<any[]>([]);
+  const [activeShiftHours, setActiveShiftHours] = useState<number>(0);
+  const [employeeChartEmployeeId, setEmployeeChartEmployeeId] = useState<string>('all');
+  const [machineChartMachineId, setMachineChartMachineId] = useState<string>('all');
+  const [machineChartPlannedFilter, setMachineChartPlannedFilter] = useState<'include' | 'exclude'>('include');
+  const [machineChartFaultFilter, setMachineChartFaultFilter] = useState<'include' | 'exclude'>('include');
+  const [productionOrderChartData, setProductionOrderChartData] = useState<ProductionOrder[]>([]);
+  const [machineChartEvents, setMachineChartEvents] = useState<any[]>([]);
+
+  const fetchReports = async () => {
+    try {
+      // Yerel gün başlangıcı/bitişi (UTC 'Z' eklemeden) gönder
+      const startParam = reportStart.includes('T') ? reportStart : `${reportStart}T00:00:00`;
+      const endParam = reportEnd.includes('T') ? reportEnd : `${reportEnd}T23:59:59`;
+      const planned = machineChartPlannedFilter;
+      const faults = machineChartFaultFilter;
+      const [mRes, eRes, poRes, tsRes, psRes] = await Promise.all([
+        fetch(`http://localhost:7001/api/reports/machines?start=${startParam}&end=${endParam}&planned=${planned}&faults=${faults}`),
+        fetch(`http://localhost:7001/api/reports/employees?start=${startParam}&end=${endParam}`),
+        fetch(`http://localhost:7001/api/productionorders?startDate=${reportStart}&endDate=${reportEnd}`),
+        fetch(`http://localhost:7001/api/tailoringstations?startDate=${reportStart}&endDate=${reportEnd}`),
+        fetch(`http://localhost:7001/api/packagingstations?startDate=${reportStart}&endDate=${reportEnd}`)
+      ]);
+      if (mRes.ok) {
+        const machineData = await mRes.json();
+        setMachineReport(machineData);
+        // İlk makineyi otomatik seç (eğer henüz seçilmemişse)
+        if (machineChartMachineId === 'all' && machineData.length > 0) {
+          setMachineChartMachineId(String(machineData[0].machineId));
+        }
+      }
+      if (eRes.ok) setEmployeeReport(await eRes.json());
+      if (poRes.ok) setProductionOrderChartData(await poRes.json());
+      if (tsRes.ok) setTailoringStations(await tsRes.json());
+      if (psRes.ok) setPackagingStations(await psRes.json());
+      setSuccess('Raporlar güncellendi');
+    } catch (e) { setError('Raporlar alınamadı'); }
+  };
+
+  // Rapor sekmesine geçildiğinde ve alt menü değiştiğinde otomatik getir
+  useEffect(() => {
+    if (activeTab === 'reports' || activeTab === 'reportCharts') {
+      fetchReports();
+    }
+  }, [activeTab, activeReportSubTab, machineChartPlannedFilter, machineChartFaultFilter]);
+
+  // Aktif vardiya saatlerini (tarih aralığına göre toplam) yükle
+  useEffect(() => {
+    const loadActiveShift = async () => {
+      try {
+        const res = await fetch('http://localhost:7001/api/shifts');
+        if (!res.ok) { setActiveShiftHours(0); return; }
+        const shifts = await res.json();
+        const active = (shifts || []).find((s: any) => s.isActive);
+        if (!active) { setActiveShiftHours(0); return; }
+        const toHours = (t: any) => {
+          if (typeof t === 'string') { const [hh, mm] = t.split(':'); return (parseInt(hh||'0') + (parseInt(mm||'0')/60)); }
+          const h = (t?.hour ?? 0); const m = (t?.minute ?? 0); return h + (m/60);
+        };
+        const daily = Math.max(0, toHours(active.endTime) - toHours(active.startTime));
+        const sd = new Date(reportStart);
+        const ed = new Date(reportEnd);
+        const days = Math.max(1, Math.floor((Date.UTC(ed.getFullYear(), ed.getMonth(), ed.getDate()) - Date.UTC(sd.getFullYear(), sd.getMonth(), sd.getDate()))/(1000*60*60*24)) + 1);
+        setActiveShiftHours(parseFloat((daily * days).toFixed(2)));
+      } catch { setActiveShiftHours(0); }
+    };
+    if ((activeTab === 'reports' && activeReportSubTab === 'performance') || activeTab === 'reportCharts') {
+      loadActiveShift();
+    }
+  }, [activeTab, activeReportSubTab, reportStart, reportEnd]);
+
+  const renderReportsTab = () => (
+    <div className="admin-content-section">
+
+      {/* Alt Menü İçerikleri */}
+      {activeReportSubTab === 'daily' && (
+        <div className="report-content">
+          <h3>🏭 Makine Verimliliği</h3>
+          
+          <div className="report-filters">
+            <input type="date" className="form-input" value={reportStart} onChange={(e)=>setReportStart(e.target.value)} />
+            <input type="date" className="form-input" value={reportEnd} onChange={(e)=>setReportEnd(e.target.value)} />
+            <button className="btn btn-primary" onClick={fetchReports}>Rapor Oluştur</button>
+          </div>
+
+          {/* Ana Tablo - Makine Bazlı */}
+          <div className="table-container">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Makine</th>
+                  <th>Hedef Üretim</th>
+                  <th>Gerçek Üretim</th>
+                  <th>Çalışma Saati</th>
+                  <th>Duruş Süresi</th>
+                  <th>Toplam Çalışan</th>
+                  <th>Aktif Çalışan</th>
+                  <th>Verimlilik %</th>
+                </tr>
+              </thead>
+              <tbody>
+                {machineReport.map((r:any, idx:number) => {
+                  const cells = [
+                    <td key="n">{r.machineName}</td>,
+                    <td key="tp">{r.targetProduction}</td>,
+                    <td key="ap">{r.actualProduction}</td>,
+                    <td key="op">{(() => {const h=Math.floor(r.operatingHours);const m=Math.round((r.operatingHours-h)*60);return h>0?`${h} saat ${m} dk`:`${m} dk`;})()}</td>,
+                    <td key="bd">{(() => {const h=Math.floor(r.breakdownHours);const m=Math.round((r.breakdownHours-h)*60);return h>0?`${h} saat ${m} dk`:`${m} dk`;})()}</td>,
+                    <td key="de">{r.distinctEmployees}</td>,
+                    <td key="ae">{r.activeEmployees || 0}</td>,
+                    <td key="ef">{r.efficiencyPercent}%</td>
+                  ];
+                  return <tr key={idx}>{cells}</tr>;
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Grafikler "Rapor Grafikler" sekmesinde görülebilir */}
+          
+          {/* Alt Tablo - Çalışan Detayı */}
+        </div>
+      )}
+
+      {activeReportSubTab === 'performance' && (
+        <div className="report-content">
+          <h3>👥 Çalışan Verimliliği</h3>
+          <div className="report-filters">
+            <input type="date" className="form-input" value={reportStart} onChange={(e)=>setReportStart(e.target.value)} />
+            <input type="date" className="form-input" value={reportEnd} onChange={(e)=>setReportEnd(e.target.value)} />
+            <button className="btn btn-primary" onClick={fetchReports}>Raporu Getir</button>
+            {typeof activeShiftHours === 'number' && (
+              <span style={{ marginLeft: '0.75rem', color: '#666' }}>Vardiya Süresi (toplam): <strong>{activeShiftHours}</strong> saat</span>
+            )}
+          </div>
+
+          <div className="table-container">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Çalışan</th>
+                  <th>Toplam Çalışma Süresi</th>
+                  <th>Toplam Mola Süresi</th>
+                  <th>Mola Sebebi</th>
+                  <th>Etkin Süre</th>
+                  <th>Üretim</th>
+                  <th>Verimlilik %</th>
+                </tr>
+              </thead>
+              <tbody>
+                {employeeReport.map((r:any, idx:number) => {
+                  const total = Number(r.totalWorkHours || 0);
+                  const pb = Number(r.personalBreakHours || 0);
+                  // Etkin süre = Backend'den gelen effectiveHours veya hesaplanan
+                  const effective = Number(r.effectiveHours || Math.max(0, total - pb));
+                  const fmtHM = (h:number) => { const hrs = Math.floor(h); const mins = Math.round((h - hrs) * 60); return hrs > 0 ? `${hrs} s ${mins} dk` : `${mins} dk`; };
+        return (
+                    <tr key={idx}>
+                      <td>{r.employeeName}</td>
+                      <td>{fmtHM(total)}</td>
+                      <td>{fmtHM(pb)}</td>
+                      <td>{r.breakReasons || (pb > 0 ? 'Kişisel/İhtiyaç' : '-')}</td>
+                      <td>{fmtHM(effective)}</td>
+                      <td>{r.productionCount}</td>
+                      <td>{Number(r.efficiencyPercent || 0).toFixed(1)}%</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Grafikler "Rapor Grafikler" sekmesinde görülebilir */}
+        </div>
+      )}
+
+      {activeReportSubTab === 'machine-usage' && (
+        <div className="report-content">
+          <h3>🏭 Makine Kullanım Raporu</h3>
+          <p className="report-description">Makinelerin kullanım durumunu gösterir</p>
+          
+          <div className="report-filters">
+            <input type="date" className="form-input" defaultValue="2024-01-15" />
+            <select className="form-select">
+              <option value="pure">Pure</option>
+              <option value="net">Net</option>
+              <option value="gross">Gross</option>
+            </select>
+            <select className="form-select">
+              <option value="all">Tümü</option>
+              <option value="personal">Sadece Kişisel</option>
+              <option value="faults">Sadece Arızalar</option>
+              <option value="no-breaks">Mola Hariç</option>
+            </select>
+            <button className="btn btn-primary">Rapor Oluştur</button>
+          </div>
+          
+          <div className="table-container">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Makine</th>
+                  <th>Çalışma Süresi</th>
+                  <th>Durma Süresi</th>
+                  <th>Arıza Süresi</th>
+                  <th>Kullanım Oranı</th>
+                  <th>Verimlilik</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td>CNC-001</td><td>18 saat</td><td>6 saat</td><td>2 saat</td><td>75%</td><td>85%</td></tr>
+                <tr><td>FRZ-002</td><td>16 saat</td><td>8 saat</td><td>3 saat</td><td>67%</td><td>79%</td></tr>
+                <tr><td>PRS-003</td><td>20 saat</td><td>4 saat</td><td>1 saat</td><td>83%</td><td>71%</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {activeReportSubTab === 'efficiency-analysis' && (
+        <div className="report-content">
+          <h3>📈 Verimlilik Analizi Raporu</h3>
+          <p className="report-description">Genel verimlilik trendlerini gösterir</p>
+          
+          {/* Verimlilik Türleri Açıklaması */}
+          <div className="efficiency-types">
+            <div className="type-card">
+              <h4>Pure</h4>
+              <p>Sadece çalışma süresi</p>
+            </div>
+            <div className="type-card">
+              <h4>Net</h4>
+              <p>Molar çıkarılmış</p>
+            </div>
+            <div className="type-card">
+              <h4>Gross</h4>
+              <p>Tüm süreler dahil</p>
+            </div>
+          </div>
+
+          <div className="report-filters">
+            <input type="date" className="form-input" defaultValue="2024-01-15" />
+            <input type="date" className="form-input" defaultValue="2024-01-21" />
+            <select className="form-select">
+              <option value="pure">Pure</option>
+              <option value="net">Net</option>
+              <option value="gross">Gross</option>
+            </select>
+            <select className="form-select">
+              <option value="all">Tümü</option>
+              <option value="personal">Sadece Kişisel</option>
+              <option value="faults">Sadece Arızalar</option>
+              <option value="no-breaks">Mola Hariç</option>
+            </select>
+            <button className="btn btn-primary">Rapor Oluştur</button>
+          </div>
+
+          {/* Grafikler ve Trend Analizi */}
+          <div className="charts-section">
+            <div className="chart-container">
+              <h4>📊 Verimlilik Trend Grafiği</h4>
+              <div className="chart-placeholder">
+                <p>Grafik burada görünecek</p>
+              </div>
+            </div>
+            
+            <div className="comparison-section">
+              <h4>📈 Karşılaştırmalar</h4>
+              <div className="table-container">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Dönem</th>
+                      <th>Ortalama Verimlilik</th>
+                      <th>En İyi Makine</th>
+                      <th>En İyi Çalışan</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr><td>Bu Hafta</td><td>85%</td><td>CNC-001</td><td>Ahmet Yılmaz</td></tr>
+                    <tr><td>Geçen Hafta</td><td>82%</td><td>PRS-003</td><td>Mehmet Demir</td></tr>
+                    <tr><td>Bu Ay</td><td>83%</td><td>CNC-001</td><td>Ali Kaya</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          {/* Veri yoksa mesaj */}
+          {!showEfficiencyData && (
+            <div className="no-data-message">
+              <h4>📊 Verimlilik Analizi</h4>
+              <p>Filtreleri seçip "Analiz Et" butonuna tıklayarak verimlilik raporunu oluşturun.</p>
+            </div>
+          )}
+
+          {/* Grafikler - Sadece veri gösterildiğinde */}
+          {showEfficiencyData && (
+            <div className="efficiency-charts">
+              {efficiencyFilters.analysisType === 'employee' && (
+                <div className="chart-card">
+                  <h4>📊 Çalışan Verimlilik Karşılaştırması</h4>
+                  <div className="chart-placeholder">
+                    <div className="chart-bars">
+                      <div className="bar-group">
+                        <div className="bar gross" style={{height: '94%'}}></div>
+                        <div className="bar net" style={{height: '89%'}}></div>
+                        <div className="bar pure" style={{height: '96%'}}></div>
+                        <span>Ahmet</span>
+                      </div>
+                      <div className="bar-group">
+                        <div className="bar gross" style={{height: '78%'}}></div>
+                        <div className="bar net" style={{height: '72%'}}></div>
+                        <div className="bar pure" style={{height: '91%'}}></div>
+                        <span>Mehmet</span>
+                      </div>
+                      <div className="bar-group">
+                        <div className="bar gross" style={{height: '81%'}}></div>
+                        <div className="bar net" style={{height: '75%'}}></div>
+                        <div className="bar pure" style={{height: '88%'}}></div>
+                        <span>Ali</span>
+                      </div>
+                    </div>
+                    <div className="chart-legend">
+                      <span className="legend-item gross">Gross</span>
+                      <span className="legend-item net">Net</span>
+                      <span className="legend-item pure">Pure</span>
+                    </div>
+                  </div>
+                </div>
+              )}
+              
+              {efficiencyFilters.analysisType === 'machine' && (
+                <div className="chart-card">
+                  <h4>📈 Makine Verimlilik Trendi</h4>
+                  <div className="chart-placeholder">
+                    <div className="trend-chart">
+                      <div className="trend-line cnc">
+                        <span>CNC-001</span>
+                        <div className="line" style={{background: 'linear-gradient(90deg, #28a745 0%, #28a745 100%)'}}></div>
+                      </div>
+                      <div className="trend-line frz">
+                        <span>FRZ-002</span>
+                        <div className="line" style={{background: 'linear-gradient(90deg, #ffc107 0%, #ffc107 100%)'}}></div>
+                      </div>
+                      <div className="trend-line prs">
+                        <span>PRS-003</span>
+                        <div className="line" style={{background: 'linear-gradient(90deg, #dc3545 0%, #dc3545 100%)'}}></div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+
+  // Üretim Emirlerini yükle
+  const loadProductionOrders = async () => {
+    try {
+      const status = orderFilter === 'all' ? '' : orderFilter;
+      const url = `${API_BASE_URL}/productionorders${status ? `?status=${status}` : ''}`;
+      const response = await fetch(url);
+      if (!response.ok) throw new Error('Üretim emirleri yüklenemedi');
+      const data = await response.json();
+      setProductionOrders(data);
+    } catch (err: any) {
+      setError(err.message);
+    }
+  };
+
+  // Üretim Emri status güncelle
+  const updateOrderStatus = async (orderId: number, newStatus: string) => {
+    try {
+      const response = await fetch(`${API_BASE_URL}/productionorders/${orderId}/status`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: newStatus })
+      });
+
+      if (!response.ok) {
+        const errorData = await response.json();
+        throw new Error(errorData.error || 'Status güncellenemedi');
+      }
+
+      setSuccess(`Üretim emri ${newStatus} olarak güncellendi`);
+      loadProductionOrders();
+    } catch (err: any) {
+      setError(err.message);
+    }
+  };
+
+  // Üretim Emri oluştur/güncelle
+  const saveProductionOrder = async (formData: any) => {
+    try {
+      const url = editingOrder 
+        ? `${API_BASE_URL}/productionorders/${editingOrder.id}`
+        : `${API_BASE_URL}/productionorders`;
+      
+      const response = await fetch(url, {
+        method: editingOrder ? 'PUT' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(formData)
+      });
+
+      if (!response.ok) {
+        const errorData = await response.json();
+        throw new Error(errorData.error || 'Üretim emri kaydedilemedi');
+      }
+
+      setSuccess(editingOrder ? 'Üretim emri güncellendi' : 'Üretim emri oluşturuldu');
+      setShowOrderForm(false);
+      setEditingOrder(null);
+      loadProductionOrders();
+    } catch (err: any) {
+      setError(err.message);
+    }
+  };
+
+  // Üretim Emri sil
+  const deleteProductionOrder = async (id: number) => {
+    if (!window.confirm('Bu üretim emrini silmek istediğinizden emin misiniz?')) return;
+    
+    try {
+      const response = await fetch(`${API_BASE_URL}/productionorders/${id}`, {
+        method: 'DELETE'
+      });
+
+      if (!response.ok) {
+        const errorData = await response.json();
+        throw new Error(errorData.error || 'Üretim emri silinemedi');
+      }
+
+      setSuccess('Üretim emri silindi');
+      loadProductionOrders();
+    } catch (err: any) {
+      setError(err.message);
+    }
+  };
+
+  // Emir detayını yükle
+  const loadOrderDetail = async (orderId: number) => {
+    try {
+      const response = await fetch(`${API_BASE_URL}/productionorders/${orderId}`);
+      if (!response.ok) throw new Error('Emir detayı yüklenemedi');
+      const data = await response.json();
+      setOrderDetail(data);
+      setViewingOrderDetail(orderId);
+    } catch (err: any) {
+      setError(err.message);
+    }
+  };
+
+  // YENİ: Terzilik istasyonu detay yükleme
+  const loadTailoringDetail = async (stationId: number) => {
+    try {
+      const response = await fetch(`${API_BASE_URL}/tailoringstations/${stationId}`);
+      if (!response.ok) throw new Error('İstasyon detayı yüklenemedi');
+      const data = await response.json();
+      setTailoringDetail(data);
+    } catch (err: any) {
+      console.error('❌ Terzilik detay hatası:', err);
+      setError(err.message);
+    }
+  };
+
+  // YENİ: Paketleme istasyonu detay yükleme
+  const loadPackagingDetail = async (stationId: number) => {
+    try {
+      const response = await fetch(`${API_BASE_URL}/packagingstations/${stationId}`);
+      if (!response.ok) throw new Error('İstasyon detayı yüklenemedi');
+      const data = await response.json();
+      setPackagingDetail(data);
+    } catch (err: any) {
+      console.error('❌ Paketleme detay hatası:', err);
+      setError(err.message);
+    }
+  };
+
+  // Terzilik İstasyonları API fonksiyonları
+  const loadTailoringStations = async () => {
+    try {
+      const response = await fetch(`${API_BASE_URL}/tailoringstations`);
+      if (!response.ok) throw new Error('Terzilik istasyonları yüklenemedi');
+      const data = await response.json();
+      setTailoringStations(data);
+    } catch (err: any) {
+      setError(err.message);
+    }
+  };
+
+  const saveTailoringStation = async (formData: any) => {
+    try {
+      // Tarihleri ISO formatına çevir
+      const payload = {
+        ...formData,
+        startDate: new Date(formData.startDate).toISOString(),
+        endDate: new Date(formData.endDate).toISOString()
+      };
+
+      const url = editingTailoring 
+        ? `${API_BASE_URL}/tailoringstations/${editingTailoring.id}`
+        : `${API_BASE_URL}/tailoringstations`;
+      
+      const response = await fetch(url, {
+        method: editingTailoring ? 'PUT' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+
+      if (!response.ok) throw new Error('Terzilik istasyonu kaydedilemedi');
+
+      setSuccess(editingTailoring ? 'Terzilik istasyonu güncellendi' : 'Terzilik istasyonu oluşturuldu');
+      setShowTailoringForm(false);
+      setEditingTailoring(null);
+      loadTailoringStations();
+    } catch (err: any) {
+      setError(err.message);
+    }
+  };
+
+  const updateTailoringStatus = async (id: number, newStatus: string) => {
+    try {
+      const response = await fetch(`${API_BASE_URL}/tailoringstations/${id}/status`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ Status: newStatus })
+      });
+
+      if (!response.ok) throw new Error('Durum güncellenemedi');
+
+      setSuccess(`Terzilik istasyonu ${newStatus === 'InProgress' ? 'başlatıldı' : 'tamamlandı'}`);
+      loadTailoringStations();
+    } catch (err: any) {
+      setError(err.message);
+    }
+  };
+
+  const deleteTailoringStation = async (id: number) => {
+    if (!window.confirm('Bu terzilik istasyonunu silmek istediğinizden emin misiniz?')) return;
+    
+    try {
+      const response = await fetch(`${API_BASE_URL}/tailoringstations/${id}`, {
+        method: 'DELETE'
+      });
+
+      if (!response.ok) throw new Error('Terzilik istasyonu silinemedi');
+
+      setSuccess('Terzilik istasyonu silindi');
+      loadTailoringStations();
+    } catch (err: any) {
+      setError(err.message);
+    }
+  };
+
+  // Paketleme İstasyonları API fonksiyonları
+  const loadPackagingStations = async () => {
+    try {
+      const response = await fetch(`${API_BASE_URL}/packagingstations`);
+      if (!response.ok) throw new Error('Paketleme istasyonları yüklenemedi');
+      const data = await response.json();
+      setPackagingStations(data);
+    } catch (err: any) {
+      setError(err.message);
+    }
+  };
+
+  const savePackagingStation = async (formData: any) => {
+    try {
+      // Tarihleri ISO formatına çevir
+      const payload = {
+        ...formData,
+        startDate: new Date(formData.startDate).toISOString(),
+        endDate: new Date(formData.endDate).toISOString()
+      };
+
+      const url = editingPackaging 
+        ? `${API_BASE_URL}/packagingstations/${editingPackaging.id}`
+        : `${API_BASE_URL}/packagingstations`;
+      
+      const response = await fetch(url, {
+        method: editingPackaging ? 'PUT' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+
+      if (!response.ok) throw new Error('Paketleme istasyonu kaydedilemedi');
+
+      setSuccess(editingPackaging ? 'Paketleme istasyonu güncellendi' : 'Paketleme istasyonu oluşturuldu');
+      setShowPackagingForm(false);
+      setEditingPackaging(null);
+      loadPackagingStations();
+    } catch (err: any) {
+      setError(err.message);
+    }
+  };
+
+  const updatePackagingStatus = async (id: number, newStatus: string) => {
+    try {
+      const response = await fetch(`${API_BASE_URL}/packagingstations/${id}/status`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ Status: newStatus })
+      });
+
+      if (!response.ok) throw new Error('Durum güncellenemedi');
+
+      setSuccess(`Paketleme istasyonu ${newStatus === 'InProgress' ? 'başlatıldı' : 'tamamlandı'}`);
+      loadPackagingStations();
+    } catch (err: any) {
+      setError(err.message);
+    }
+  };
+
+  const deletePackagingStation = async (id: number) => {
+    if (!window.confirm('Bu paketleme istasyonunu silmek istediğinizden emin misiniz?')) return;
+    
+    try {
+      const response = await fetch(`${API_BASE_URL}/packagingstations/${id}`, {
+        method: 'DELETE'
+      });
+
+      if (!response.ok) throw new Error('Paketleme istasyonu silinemedi');
+
+      setSuccess('Paketleme istasyonu silindi');
+      loadPackagingStations();
+    } catch (err: any) {
+      setError(err.message);
+    }
+  };
+
+  // Makine CRUD fonksiyonları
+  const saveMachine = async (formData: any) => {
+    try {
+      const url = editingMachine 
+        ? `${API_BASE_URL}/machines/${editingMachine.id}`
+        : `${API_BASE_URL}/machines`;
+      
+      const response = await fetch(url, {
+        method: editingMachine ? 'PUT' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(formData)
+      });
+
+      if (!response.ok) throw new Error('Makine kaydedilemedi');
+
+      setSuccess(editingMachine ? 'Makine güncellendi' : 'Makine oluşturuldu');
+      setShowMachineForm(false);
+      setEditingMachine(null);
+      loadDashboardData(); // Makineleri yeniden yükle
+    } catch (err: any) {
+      setError(err.message);
+    }
+  };
+
+  const deleteMachine = async (id: number) => {
+    if (!window.confirm('Bu makineyi silmek istediğinizden emin misiniz?')) return;
+    
+    try {
+      const response = await fetch(`${API_BASE_URL}/machines/${id}`, {
+        method: 'DELETE'
+      });
+
+      if (!response.ok) throw new Error('Makine silinemedi');
+
+      setSuccess('Makine silindi');
+      loadDashboardData();
+    } catch (err: any) {
+      setError(err.message);
+    }
+  };
+
+  // Terzilik İstasyonları sekmesi render
+  const renderTailoringStationsTab = () => {
+    const filteredStations = tailoringStations.filter(station => {
+      if (tailoringFilter === 'Planned') return station.status === 'Planned';
+      if (tailoringFilter === 'InProgress') return station.status === 'InProgress';
+      if (tailoringFilter === 'Completed') return station.status === 'Completed';
+      return true;
+    });
+
+    return (
+      <div>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
+          <h2>✂️ Terzilik İstasyonları</h2>
+          <button className="btn-primary" onClick={() => { setShowTailoringForm(true); setEditingTailoring(null); }}>
+            + Yeni İstasyon Oluştur
+          </button>
+        </div>
+
+        {/* Filtre */}
+        <div style={{ marginBottom: '20px' }}>
+          <button 
+            className={tailoringFilter === 'all' ? 'filter-btn active' : 'filter-btn'}
+            onClick={() => setTailoringFilter('all')}
+          >
+            Tümü
+          </button>
+          <button 
+            className={tailoringFilter === 'Planned' ? 'filter-btn active' : 'filter-btn'}
+            onClick={() => setTailoringFilter('Planned')}
+          >
+            📅 Planlanan
+          </button>
+          <button 
+            className={tailoringFilter === 'InProgress' ? 'filter-btn active' : 'filter-btn'}
+            onClick={() => setTailoringFilter('InProgress')}
+          >
+            ⚙️ Devam Eden
+          </button>
+          <button 
+            className={tailoringFilter === 'Completed' ? 'filter-btn active' : 'filter-btn'}
+            onClick={() => setTailoringFilter('Completed')}
+          >
+            ✅ Tamamlanan
+          </button>
+        </div>
+
+        {/* İstasyonlar Listesi */}
+        <div className="orders-grid">
+          {filteredStations.map(station => {
+          const progressPercent = station.plannedQuantity > 0 
+            ? ((station.currentQuantity || 0) / station.plannedQuantity) * 100 
+            : 0;
+          const utilizationPercent = station.plannedEmployeeCount > 0
+            ? ((station.currentEmployees || 0) / station.plannedEmployeeCount) * 100
+            : 0;
+          
+          return (
+            <div key={station.id} className="order-card">
+              <div className="order-header">
+                <h3>{station.name}</h3>
+                <span className={`status-badge ${
+                  station.status === 'Planned' ? 'status-planned' : 
+                  station.status === 'InProgress' ? 'status-inprogress' : 
+                  'status-completed'
+                }`}>
+                  {station.status === 'Planned' ? '📅 Planlanan' : 
+                   station.status === 'InProgress' ? '⚙️ Devam Ediyor' : 
+                   '✅ Tamamlandı'}
+                </span>
+              </div>
+              <div className="order-body">
+                <p><strong>Ürün:</strong> {station.productName || '-'}</p>
+                <p><strong>Planlanan Miktar:</strong> {station.plannedQuantity} adet</p>
+                <p><strong>Gerçekleşen:</strong> {station.currentQuantity || 0} adet ({progressPercent.toFixed(1)}%)</p>
+                <div className="progress-bar">
+                  <div className="progress-fill" style={{ width: `${Math.min(progressPercent, 100)}%` }}></div>
+                </div>
+                <p><strong>Günlük Hedef:</strong> {station.dailyTargetQuantity} adet</p>
+                <p><strong>Personel Kullanımı:</strong> {station.currentEmployees || 0} / {station.plannedEmployeeCount} ({utilizationPercent.toFixed(0)}%)</p>
+                <p><strong>Tarih Aralığı:</strong> {new Date(station.startDate).toLocaleDateString()} - {new Date(station.endDate).toLocaleDateString()}</p>
+              </div>
+              <div className="order-footer" style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                <button className="btn-primary" onClick={() => loadTailoringDetail(station.id)} style={{ fontSize: '11px', padding: '5px 8px', whiteSpace: 'nowrap' }}>
+                  📊 Detay
+                </button>
+                <button className="btn-secondary" onClick={() => { setEditingTailoring(station); setShowTailoringForm(true); }} style={{ fontSize: '11px', padding: '5px 8px', whiteSpace: 'nowrap' }}>
+                  ✏️ Düzenle
+                </button>
+                {station.status === 'Planned' && (
+                  <button className="btn-success" onClick={() => updateTailoringStatus(station.id, 'InProgress')} style={{ fontSize: '11px', padding: '5px 8px', whiteSpace: 'nowrap' }}>
+                    ▶️ Başlat
+                  </button>
+                )}
+                {station.status === 'InProgress' && (
+                  <button className="btn-warning" onClick={() => updateTailoringStatus(station.id, 'Completed')} style={{ fontSize: '11px', padding: '5px 8px', whiteSpace: 'nowrap' }}>
+                    ✅ Tamamla
+                  </button>
+                )}
+                <button className="btn-danger" onClick={() => deleteTailoringStation(station.id)} style={{ fontSize: '11px', padding: '5px 8px', whiteSpace: 'nowrap' }}>
+                  🗑️ Sil
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+        {filteredStations.length === 0 && (
+          <div className="empty-state">
+            <p>Henüz terzilik istasyonu bulunmuyor.</p>
+          </div>
+        )}
+
+        {showTailoringForm && (
+          <TailoringStationForm
+            station={editingTailoring}
+            onSave={saveTailoringStation}
+            onCancel={() => { setShowTailoringForm(false); setEditingTailoring(null); }}
+          />
+        )}
+      </div>
+    );
+  };
+
+  // Paketleme İstasyonları sekmesi render
+  const renderPackagingStationsTab = () => {
+    const filteredStations = packagingStations.filter(station => {
+      if (packagingFilter === 'Planned') return station.status === 'Planned';
+      if (packagingFilter === 'InProgress') return station.status === 'InProgress';
+      if (packagingFilter === 'Completed') return station.status === 'Completed';
+      return true;
+    });
+
+    return (
+      <div>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
+          <h2>📦 Paketleme İstasyonları</h2>
+          <button className="btn-primary" onClick={() => { setShowPackagingForm(true); setEditingPackaging(null); }}>
+            + Yeni İstasyon Oluştur
+          </button>
+        </div>
+
+        {/* Filtre */}
+        <div style={{ marginBottom: '20px' }}>
+          <button 
+            className={packagingFilter === 'all' ? 'filter-btn active' : 'filter-btn'}
+            onClick={() => setPackagingFilter('all')}
+          >
+            Tümü
+          </button>
+          <button 
+            className={packagingFilter === 'Planned' ? 'filter-btn active' : 'filter-btn'}
+            onClick={() => setPackagingFilter('Planned')}
+          >
+            📅 Planlanan
+          </button>
+          <button 
+            className={packagingFilter === 'InProgress' ? 'filter-btn active' : 'filter-btn'}
+            onClick={() => setPackagingFilter('InProgress')}
+          >
+            ⚙️ Devam Eden
+          </button>
+          <button 
+            className={packagingFilter === 'Completed' ? 'filter-btn active' : 'filter-btn'}
+            onClick={() => setPackagingFilter('Completed')}
+          >
+            ✅ Tamamlanan
+          </button>
+        </div>
+
+        {/* İstasyonlar Listesi */}
+        <div className="orders-grid">
+          {filteredStations.map(station => {
+          const progressPercent = station.plannedQuantity > 0 
+            ? ((station.currentQuantity || 0) / station.plannedQuantity) * 100 
+            : 0;
+          const utilizationPercent = station.plannedEmployeeCount > 0
+            ? ((station.currentEmployees || 0) / station.plannedEmployeeCount) * 100
+            : 0;
+          
+          return (
+            <div key={station.id} className="order-card">
+              <div className="order-header">
+                <h3>{station.name}</h3>
+                <span className={`status-badge ${
+                  station.status === 'Planned' ? 'status-planned' : 
+                  station.status === 'InProgress' ? 'status-inprogress' : 
+                  'status-completed'
+                }`}>
+                  {station.status === 'Planned' ? '📅 Planlanan' : 
+                   station.status === 'InProgress' ? '⚙️ Devam Ediyor' : 
+                   '✅ Tamamlandı'}
+                </span>
+              </div>
+              <div className="order-body">
+                <p><strong>Ürün:</strong> {station.productName}</p>
+                <p><strong>Paketleme Türü:</strong> {station.availablePackagingTypes || '-'}</p>
+                <p><strong>Planlanan Miktar:</strong> {station.plannedQuantity} adet</p>
+                <p><strong>Gerçekleşen:</strong> {station.currentQuantity || 0} adet ({progressPercent.toFixed(1)}%)</p>
+                <div className="progress-bar">
+                  <div className="progress-fill" style={{ width: `${Math.min(progressPercent, 100)}%` }}></div>
+                </div>
+                <p><strong>Günlük Hedef:</strong> {station.dailyTargetQuantity || '-'} adet</p>
+                <p><strong>Personel Kullanımı:</strong> {station.currentEmployees || 0} / {station.plannedEmployeeCount} ({utilizationPercent.toFixed(0)}%)</p>
+                <p><strong>Tarih Aralığı:</strong> {new Date(station.startDate).toLocaleDateString()} - {station.endDate ? new Date(station.endDate).toLocaleDateString() : '-'}</p>
+              </div>
+              <div className="order-footer" style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                <button className="btn-primary" onClick={() => loadPackagingDetail(station.id)} style={{ fontSize: '11px', padding: '5px 8px', whiteSpace: 'nowrap' }}>
+                  📊 Detay
+                </button>
+                <button className="btn-secondary" onClick={() => { setEditingPackaging(station); setShowPackagingForm(true); }} style={{ fontSize: '11px', padding: '5px 8px', whiteSpace: 'nowrap' }}>
+                  ✏️ Düzenle
+                </button>
+                {station.status === 'Planned' && (
+                  <button className="btn-success" onClick={() => updatePackagingStatus(station.id, 'InProgress')} style={{ fontSize: '11px', padding: '5px 8px', whiteSpace: 'nowrap' }}>
+                    ▶️ Başlat
+                  </button>
+                )}
+                {station.status === 'InProgress' && (
+                  <button className="btn-warning" onClick={() => updatePackagingStatus(station.id, 'Completed')} style={{ fontSize: '11px', padding: '5px 8px', whiteSpace: 'nowrap' }}>
+                    ✅ Tamamla
+                  </button>
+                )}
+                <button className="btn-danger" onClick={() => deletePackagingStation(station.id)} style={{ fontSize: '11px', padding: '5px 8px', whiteSpace: 'nowrap' }}>
+                  🗑️ Sil
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+        {filteredStations.length === 0 && (
+          <div className="empty-state">
+            <p>Henüz paketleme istasyonu bulunmuyor.</p>
+          </div>
+        )}
+
+        {showPackagingForm && (
+          <PackagingStationForm
+            station={editingPackaging}
+            onSave={savePackagingStation}
+            onCancel={() => { setShowPackagingForm(false); setEditingPackaging(null); }}
+          />
+        )}
+      </div>
+    );
+  };
+
+  // Üretim Emirleri sekmesi render
+  const renderProductionOrdersTab = () => (
+    <div>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
+        <h2>📋 Üretim Emirleri</h2>
+        <button className="btn-primary" onClick={() => { setShowOrderForm(true); setEditingOrder(null); }}>
+          + Yeni Emir Oluştur
+        </button>
+      </div>
+
+      {/* Filtre */}
+      <div style={{ marginBottom: '20px' }}>
+        <button 
+          className={orderFilter === 'all' ? 'filter-btn active' : 'filter-btn'}
+          onClick={() => setOrderFilter('all')}
+        >
+          Tümü
+        </button>
+        <button 
+          className={orderFilter === 'Planned' ? 'filter-btn active' : 'filter-btn'}
+          onClick={() => setOrderFilter('Planned')}
+        >
+          📅 Planlanan
+        </button>
+        <button 
+          className={orderFilter === 'InProgress' ? 'filter-btn active' : 'filter-btn'}
+          onClick={() => setOrderFilter('InProgress')}
+        >
+          ⚙️ Devam Eden
+        </button>
+        <button 
+          className={orderFilter === 'Completed' ? 'filter-btn active' : 'filter-btn'}
+          onClick={() => setOrderFilter('Completed')}
+        >
+          ✅ Tamamlanan
+        </button>
+      </div>
+
+      {/* Emir Formu Modal */}
+      {showOrderForm && (
+        <ProductionOrderForm
+          order={editingOrder}
+          machines={machines}
+          onSave={saveProductionOrder}
+          onCancel={() => { setShowOrderForm(false); setEditingOrder(null); }}
+        />
+      )}
+
+      {/* Emirler Listesi */}
+      <div className="orders-grid">
+        {productionOrders.map(order => (
+          <div key={order.id} className="order-card">
+            <div className="order-header">
+              <h3>{order.orderCode}</h3>
+              <span className={`status-badge status-${order.status.toLowerCase()}`}>
+                {order.status === 'Planned' && '📅 Planlanan'}
+                {order.status === 'InProgress' && '⚙️ Devam Eden'}
+                {order.status === 'Completed' && '✅ Tamamlandı'}
+              </span>
+            </div>
+            <div className="order-body">
+              <p><strong>Ürün:</strong> {order.productName}</p>
+              <p><strong>Makine:</strong> {order.machineName}</p>
+              <p><strong>Planlanan:</strong> {order.plannedQuantity} adet</p>
+              <p><strong>Gerçekleşen:</strong> {order.actualQuantity} adet ({order.progress.toFixed(1)}%)</p>
+              <div className="progress-bar">
+                <div className="progress-fill" style={{ width: `${Math.min(order.progress, 100)}%` }}></div>
+              </div>
+              <p><strong>Günlük Hedef:</strong> {order.dailyTargetQuantity} adet</p>
+              <p><strong>Tarih Aralığı:</strong> {new Date(order.startDate).toLocaleDateString()} - {new Date(order.endDate).toLocaleDateString()}</p>
+              {order.notes && <p className="order-notes">{order.notes}</p>}
+            </div>
+            <div className="order-footer" style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+              <button className="btn-primary" onClick={() => loadOrderDetail(order.id)} style={{ fontSize: '11px', padding: '5px 8px', whiteSpace: 'nowrap' }}>
+                📊 Detay
+              </button>
+              <button className="btn-secondary" onClick={() => { setEditingOrder(order); setShowOrderForm(true); }} style={{ fontSize: '11px', padding: '5px 8px', whiteSpace: 'nowrap' }}>
+                ✏️ Düzenle
+              </button>
+              {order.status === 'Planned' && (
+                <button className="btn-success" onClick={() => updateOrderStatus(order.id, 'InProgress')} style={{ fontSize: '11px', padding: '5px 8px', whiteSpace: 'nowrap' }}>
+                  ▶️ Başlat
+                </button>
+              )}
+              {order.status === 'InProgress' && (
+                <button className="btn-warning" onClick={() => updateOrderStatus(order.id, 'Completed')} style={{ fontSize: '11px', padding: '5px 8px', whiteSpace: 'nowrap' }}>
+                  ✅ Tamamla
+                </button>
+              )}
+              <button className="btn-danger" onClick={() => deleteProductionOrder(order.id)} style={{ fontSize: '11px', padding: '5px 8px', whiteSpace: 'nowrap' }}>
+                🗑️ Sil
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {productionOrders.length === 0 && (
+        <div className="empty-state">
+          <p>Henüz üretim emri bulunmuyor.</p>
+        </div>
+      )}
+
+      {/* Emir Detay Modal */}
+      {viewingOrderDetail && orderDetail && (
+        <div className="modal-overlay" onClick={() => { setViewingOrderDetail(null); setOrderDetail(null); }}>
+          <div className="modal-content order-detail-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h2>📋 {orderDetail.orderCode} - Detay</h2>
+              <button className="close-btn" onClick={() => { setViewingOrderDetail(null); setOrderDetail(null); }}>×</button>
+            </div>
+            
+            <div className="order-detail-body">
+              <div className="detail-section">
+                <h3>📦 Genel Bilgiler</h3>
+                <div className="detail-grid">
+                  <div className="detail-item">
+                    <span className="detail-label">Ürün:</span>
+                    <span className="detail-value">{orderDetail.productName}</span>
+                  </div>
+                  <div className="detail-item">
+                    <span className="detail-label">Makine:</span>
+                    <span className="detail-value">{orderDetail.machineName}</span>
+                  </div>
+                  <div className="detail-item">
+                    <span className="detail-label">Durum:</span>
+                    <span className={`status-badge status-${orderDetail.status.toLowerCase()}`}>
+                      {orderDetail.status === 'Planned' && '📅 Planlanan'}
+                      {orderDetail.status === 'InProgress' && '⚙️ Devam Eden'}
+                      {orderDetail.status === 'Completed' && '✅ Tamamlandı'}
+                    </span>
+                  </div>
+                  <div className="detail-item">
+                    <span className="detail-label">Oluşturan:</span>
+                    <span className="detail-value">{orderDetail.createdBy || '-'}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="detail-section">
+                <h3>🎯 Planlanan vs Gerçekleşen</h3>
+                <div className="metrics-grid">
+                  <div className="metric-card">
+                    <div className="metric-label">Planlanan Miktar</div>
+                    <div className="metric-value">{orderDetail.plannedQuantity || 0} adet</div>
+                  </div>
+                  <div className="metric-card">
+                    <div className="metric-label">Gerçekleşen</div>
+                    <div className="metric-value">{orderDetail.actualQuantity || 0} adet</div>
+                  </div>
+                  <div className="metric-card">
+                    <div className="metric-label">İlerleme</div>
+                    <div className="metric-value">{orderDetail.progress.toFixed(1)}%</div>
+                    <div className="progress-bar">
+                      <div className="progress-fill" style={{ width: `${Math.min(orderDetail.progress, 100)}%` }}></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="detail-section">
+                <h3>📅 Zaman Bilgileri</h3>
+                <div className="detail-grid">
+                  <div className="detail-item">
+                    <span className="detail-label">Planlanan Başlangıç:</span>
+                    <span className="detail-value">{new Date(orderDetail.startDate).toLocaleString('tr-TR')}</span>
+                  </div>
+                  <div className="detail-item">
+                    <span className="detail-label">Planlanan Bitiş:</span>
+                    <span className="detail-value">{new Date(orderDetail.endDate).toLocaleString('tr-TR')}</span>
+                  </div>
+                  <div className="detail-item">
+                    <span className="detail-label">Gerçek Başlangıç:</span>
+                    <span className="detail-value">
+                      {orderDetail.actualStartDate ? new Date(orderDetail.actualStartDate).toLocaleString('tr-TR') : 'Henüz başlamadı'}
+                    </span>
+                  </div>
+                  <div className="detail-item">
+                    <span className="detail-label">Gerçek Bitiş:</span>
+                    <span className="detail-value">
+                      {orderDetail.actualEndDate ? new Date(orderDetail.actualEndDate).toLocaleString('tr-TR') : 'Devam ediyor'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="metrics-grid" style={{ marginTop: '1rem' }}>
+                  <div className="metric-card">
+                    <div className="metric-label">İş Günü Sayısı</div>
+                    <div className="metric-value">{Math.ceil((new Date(orderDetail.endDate).getTime() - new Date(orderDetail.startDate).getTime()) / (1000 * 60 * 60 * 24)) + 1} gün</div>
+                  </div>
+                  <div className="metric-card">
+                    <div className="metric-label">Günlük Hedef</div>
+                    <div className="metric-value">{orderDetail.dailyTargetQuantity} adet/gün</div>
+                  </div>
+                  <div className="metric-card">
+                    <div className="metric-label">Toplam Çalışma</div>
+                    <div className="metric-value">{orderDetail.totalWorkHours.toFixed(1)} saat</div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="detail-section">
+                <h3>👥 Çalışan Seansları ({orderDetail.workSessions?.length || 0})</h3>
+                {orderDetail.workSessions && orderDetail.workSessions.length > 0 ? (
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Çalışan</th>
+                        <th>Başlangıç</th>
+                        <th>Bitiş</th>
+                        <th>Üretim</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {orderDetail.workSessions.map((session: any) => (
+                        <tr key={session.id}>
+                          <td>{session.employeeName}</td>
+                          <td>{new Date(session.startTime).toLocaleString('tr-TR')}</td>
+                          <td>{session.endTime ? new Date(session.endTime).toLocaleString('tr-TR') : 'Devam ediyor'}</td>
+                          <td>{session.productionCount} adet</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                ) : (
+                  <p style={{ color: '#999', fontStyle: 'italic' }}>Henüz çalışma seansı yok</p>
+                )}
+              </div>
+
+              {orderDetail.notes && (
+                <div className="detail-section">
+                  <h3>📝 Notlar</h3>
+                  <p className="order-notes">{orderDetail.notes}</p>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
+  // Üretim Emirleri sekmesi sonu
+
+  const renderEfficiencyTab = () => (
+    <div className="admin-content-section">
+      <h2>📈 Verimlilik Analizi</h2>
+      <div className="efficiency-filters">
+        <select className="form-select">
+          <option>Gross Verimlilik</option>
+          <option>Net Verimlilik</option>
+          <option>Pure Verimlilik</option>
+        </select>
+        <select className="form-select">
+          <option>Bugün</option>
+          <option>Bu Hafta</option>
+          <option>Bu Ay</option>
+        </select>
+      </div>
+      <div className="table-container">
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th>Çalışan</th>
+              <th>Makine</th>
+              <th>Başlangıç</th>
+              <th>Bitiş</th>
+              <th>Süre</th>
+              <th>Verimlilik</th>
+            </tr>
+          </thead>
+          <tbody>
+            {workSessions.map(session => (
+              <tr key={session.id}>
+                <td>{session.employeeName}</td>
+                <td>{session.machineName}</td>
+                <td>{formatTime(session.startTime)}</td>
+                <td>{session.endTime ? formatTime(session.endTime) : 'Devam Ediyor'}</td>
+                <td>{session.duration}</td>
+                <td><span className="efficiency-badge">85%</span></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+
+  const renderManagementTab = () => (
+    <div className="admin-content-section">
+      <h2>🛠️ Yönetim</h2>
+      <br></br>
+
+      {/* İçerik-içi alt menü kaldırıldı; seçim sol menüden yapılır */}
+
+      {managementSubTab === 'machine' ? (
+        <div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
+            <div>
+              <h3>🏭 Makine Yönetimi</h3>
+              <p style={{color: '#666', marginTop: '5px'}}>Hedef üretim miktarları artık Üretim Emirleri menüsünden yönetilmektedir.</p>
+            </div>
+            <button className="btn-primary" onClick={() => { setShowMachineForm(true); setEditingMachine(null); }}>
+              + Yeni Makine Ekle
+            </button>
+          </div>
+
+          <div className="table-container">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Makine Adı</th>
+                  <th>Kod</th>
+                  <th>Model</th>
+                  <th>PLC IP</th>
+                  <th>PLC Run Bit</th>
+                  <th>İşlemler</th>
+                </tr>
+              </thead>
+              <tbody>
+                {machines.map(machine => (
+                  <tr key={machine.id}>
+                    <td><strong>{machine.name}</strong></td>
+                    <td><code>{machine.code}</code></td>
+                    <td>{(machine as any).model || '-'}</td>
+                    <td><code>{(machine as any).plcIpAddress || '-'}</code></td>
+                    <td><code>{(machine as any).plcRunBitAddress || '-'}</code></td>
+                    <td>
+                      <button 
+                        className="btn btn-sm btn-primary"
+                        onClick={() => { setEditingMachine(machine); setShowMachineForm(true); }}
+                        style={{ marginRight: '5px' }}
+                      >
+                        ✏️ Düzenle
+                      </button>
+                      <button 
+                        className="btn btn-sm btn-danger"
+                        onClick={() => deleteMachine(machine.id)}
+                      >
+                        🗑️ Sil
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {showMachineForm && (
+            <MachineForm
+              machine={editingMachine}
+              onSave={saveMachine}
+              onCancel={() => { setShowMachineForm(false); setEditingMachine(null); }}
+            />
+          )}
+        </div>
+      ) : (
+        <div>
+          <h3>⏰ Vardiya Yönetimi</h3>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '0.75rem' }}>
+            <button className="btn btn-sm btn-primary" onClick={() => { setEditingShift(null); setShowShiftBreaksModal(true); }}>+ Vardiya Ekle</button>
+          </div>
+
+          {false && showNewShift && (
+            <div className="card" style={{ padding: '1rem', marginBottom: '1rem' }}>
+              <div className="form-row" style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center', marginBottom: '1rem' }}>
+                <input type="text" placeholder="Vardiya Adı" value={newShift.name} onChange={(e) => setNewShift(prev => ({ ...prev, name: e.target.value }))} className="production-textbox" style={{ width: '160px', padding: '0.4rem 0.6rem', fontSize: '0.9rem' }} />
+                <input type="time" value={newShift.start} onChange={(e) => setNewShift(prev => ({ ...prev, start: e.target.value }))} className="production-textbox" style={{ width: '130px', padding: '0.4rem 0.6rem', fontSize: '0.9rem' }} />
+                <input type="time" value={newShift.end} onChange={(e) => setNewShift(prev => ({ ...prev, end: e.target.value }))} className="production-textbox" style={{ width: '130px', padding: '0.4rem 0.6rem', fontSize: '0.9rem' }} />
+                <input type="text" placeholder="Açıklama" value={newShift.description} onChange={(e) => setNewShift(prev => ({ ...prev, description: e.target.value }))} className="production-textbox" style={{ width: '220px', padding: '0.4rem 0.6rem', fontSize: '0.9rem' }} />
+              </div>
+              
+              {/* Molalar Bölümü */}
+              <div style={{ padding: '0.75rem', background: '#f8f9fa', borderRadius: '6px', marginBottom: '0.75rem' }}>
+                <h4 style={{ fontSize: '0.95rem', marginBottom: '0.5rem' }}>🕐 Molalar (Yemek, Çay vb.)</h4>
+                <p style={{ fontSize: '0.8rem', color: '#666', marginBottom: '0.75rem' }}>
+                  Bu molalar vardiya süresinden çıkarılır. Örnek: 10 saat vardiya - 1 saat mola = 9 saat net çalışma
+                </p>
+                
+                {shiftBreaks.length > 0 && (
+                  <div style={{ marginBottom: '0.75rem' }}>
+                    {shiftBreaks.map((b, idx) => (
+                      <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '6px', background: 'white', borderRadius: '4px', marginBottom: '4px', fontSize: '0.85rem' }}>
+                        <span style={{ flex: 1, fontWeight: 500 }}>{b.name}</span>
+                        <span style={{ color: '#666' }}>{b.startTime.substring(0,5)} - {b.endTime.substring(0,5)}</span>
+                        <button className="btn btn-sm btn-danger" onClick={() => setShiftBreaks(shiftBreaks.filter((_, i) => i !== idx))} style={{ padding: '2px 8px', fontSize: '0.75rem' }}>Sil</button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                
+                <div style={{ display: 'flex', gap: '6px', alignItems: 'end' }}>
+                  <input
+                    type="text"
+                    placeholder="Mola Adı (örn: Yemek)"
+                    value={newBreak.name}
+                    onChange={(e) => setNewBreak({ ...newBreak, name: e.target.value })}
+                    className="production-textbox"
+                    style={{ flex: 1, padding: '0.4rem 0.6rem', fontSize: '0.85rem' }}
+                  />
+                  <input
+                    type="time"
+                    value={newBreak.start}
+                    onChange={(e) => setNewBreak({ ...newBreak, start: e.target.value })}
+                    className="production-textbox"
+                    style={{ width: '100px', padding: '0.4rem 0.6rem', fontSize: '0.85rem' }}
+                  />
+                  <input
+                    type="time"
+                    value={newBreak.end}
+                    onChange={(e) => setNewBreak({ ...newBreak, end: e.target.value })}
+                    className="production-textbox"
+                    style={{ width: '100px', padding: '0.4rem 0.6rem', fontSize: '0.85rem' }}
+                  />
+                  <button className="btn btn-sm btn-info" onClick={() => {
+                    if (!newBreak.name || !newBreak.start || !newBreak.end) {
+                      setError('Mola bilgilerini doldurun');
+                      return;
+                    }
+                    const startH = parseInt(newBreak.start.split(':')[0]);
+                    const startM = parseInt(newBreak.start.split(':')[1]);
+                    const endH = parseInt(newBreak.end.split(':')[0]);
+                    const endM = parseInt(newBreak.end.split(':')[1]);
+                    const durationHours = ((endH * 60 + endM) - (startH * 60 + startM)) / 60;
+                    
+                    setShiftBreaks([...shiftBreaks, {
+                      name: newBreak.name,
+                      startTime: newBreak.start + ':00',
+                      endTime: newBreak.end + ':00',
+                      durationHours,
+                      isActive: true
+                    }]);
+                    setNewBreak({ name: '', start: '12:00', end: '13:00' });
+                  }} style={{ padding: '0.4rem 0.8rem', fontSize: '0.85rem', whiteSpace: 'nowrap' }}>+ Ekle</button>
+                </div>
+              </div>
+              
+              <button className="btn btn-primary" onClick={createShift} disabled={isSavingShift} style={{ width: '100%' }}>Vardiyayı Kaydet</button>
+            </div>
+          )}
+
+          <div className="table-container">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Ad</th>
+                  <th>Başlangıç</th>
+                  <th>Bitiş</th>
+                  <th>Açıklama</th>
+                  <th>Aktif</th>
+                  <th>İşlemler</th>
+                </tr>
+              </thead>
+              <tbody>
+                {shifts.map(s => {
+                  const isEditing = !!editRows[s.id];
+                  const row = editRows[s.id];
+                  return (
+                    <React.Fragment key={s.id}>
+                    <tr>
+                      <td>
+                        {isEditing ? (
+                          <input type="text" value={row!.name} onChange={(e) => setEditRows(prev => ({ ...prev, [s.id]: { ...row!, name: e.target.value } }))} className="production-textbox" style={{ width: '160px', padding: '0.4rem 0.6rem', fontSize: '0.9rem' }} />
+                        ) : (
+                          <strong>{s.name}</strong>
+                        )}
+                      </td>
+                      <td>
+                        {isEditing ? (
+                          <input type="time" value={row!.start} onChange={(e) => setEditRows(prev => ({ ...prev, [s.id]: { ...row!, start: e.target.value } }))} className="production-textbox" style={{ width: '130px', padding: '0.4rem 0.6rem', fontSize: '0.9rem' }} />
+                        ) : (
+                          fromApiTimeToHHMM(s.startTime)
+                        )}
+                      </td>
+                      <td>
+                        {isEditing ? (
+                          <input type="time" value={row!.end} onChange={(e) => setEditRows(prev => ({ ...prev, [s.id]: { ...row!, end: e.target.value } }))} className="production-textbox" style={{ width: '130px', padding: '0.4rem 0.6rem', fontSize: '0.9rem' }} />
+                        ) : (
+                          fromApiTimeToHHMM(s.endTime)
+                        )}
+                      </td>
+                      <td>
+                        {isEditing ? (
+                          <input type="text" value={row!.description || ''} onChange={(e) => setEditRows(prev => ({ ...prev, [s.id]: { ...row!, description: e.target.value } }))} className="production-textbox" style={{ width: '220px', padding: '0.4rem 0.6rem', fontSize: '0.9rem' }} />
+                        ) : (
+                          s.description || '-'
+                        )}
+                      </td>
+                      <td>
+                        <div className={`toggle-switch ${togglingShiftId === s.id ? 'toggle-switch-disabled' : ''}`}>
+                          <input
+                            className="toggle-switch-checkbox"
+                            type="checkbox"
+                            id={`shift-toggle-${s.id}`}
+                            checked={s.isActive}
+                            disabled={togglingShiftId === s.id}
+                            onChange={async (e) => {
+                              setTogglingShiftId(s.id);
+                              try {
+                                const res = await fetch(`http://localhost:7001/api/shifts/${s.id}`, {
+                                  method: 'PUT',
+                                  headers: { 'Content-Type': 'application/json' },
+                                  body: JSON.stringify({ isActive: e.target.checked })
+                                });
+                                if (!res.ok) throw new Error('Aktiflik güncellenemedi');
+                                await loadShifts();
+                              } catch {
+                                // no-op
+                              } finally {
+                                setTogglingShiftId(null);
+                              }
+                            }}
+                          />
+                          <label className="toggle-switch-label" htmlFor={`shift-toggle-${s.id}`}>
+                            <span className="toggle-switch-inner"></span>
+                            <span className="toggle-switch-switch"></span>
+                          </label>
+                        </div>
+                      </td>
+                      <td>
+                        {isEditing ? (
+                          <>
+                            <button className="btn btn-sm btn-primary" onClick={() => saveShift(s.id)} disabled={isSavingShift}>Kaydet</button>
+                            <button className="btn btn-sm btn-secondary" onClick={() => cancelEditShift(s.id)}>Vazgeç</button>
+                          </>
+                        ) : (
+                          <>
+                            <button className="btn btn-sm btn-primary" onClick={() => { setEditingShift(s); setShowShiftBreaksModal(true); }}>Düzenle</button>
+                            <button className="btn btn-sm btn-danger" onClick={() => deleteShift(s.id)}>Sil</button>
+                          </>
+                        )}
+                      </td>
+                    </tr>
+                    {isEditing && (
+                      <tr key={`edit-${s.id}`}>
+                        <td colSpan={6} style={{ background: '#f8f9fa', padding: '1rem' }}>
+                          <div style={{ maxWidth: '800px' }}>
+                            <h4 style={{ fontSize: '0.95rem', marginBottom: '0.5rem' }}>🕐 Molalar</h4>
+                            <p style={{ fontSize: '0.8rem', color: '#666', marginBottom: '0.75rem' }}>
+                              Bu molalar vardiya süresinden çıkarılır.
+                            </p>
+                            
+                            {shiftBreaks.length > 0 && (
+                              <div style={{ marginBottom: '0.75rem' }}>
+                                {shiftBreaks.map((b, idx) => (
+                                  <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '6px', background: 'white', borderRadius: '4px', marginBottom: '4px', fontSize: '0.85rem' }}>
+                                    <span style={{ flex: 1, fontWeight: 500 }}>{b.name}</span>
+                                    <span style={{ color: '#666' }}>{b.startTime.substring(0,5)} - {b.endTime.substring(0,5)}</span>
+                                    <button className="btn btn-sm btn-danger" onClick={async () => {
+                                      if (b.id) {
+                                        await fetch(`http://localhost:7001/api/shiftbreaks/${b.id}`, { method: 'DELETE' });
+                                        loadShiftBreaks(s.id);
+                                      } else {
+                                        setShiftBreaks(shiftBreaks.filter((_, i) => i !== idx));
+                                      }
+                                    }} style={{ padding: '2px 8px', fontSize: '0.75rem' }}>Sil</button>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                            
+                            <div style={{ display: 'flex', gap: '6px', alignItems: 'end' }}>
+                              <input
+                                type="text"
+                                placeholder="Mola Adı"
+                                value={newBreak.name}
+                                onChange={(e) => setNewBreak({ ...newBreak, name: e.target.value })}
+                                className="production-textbox"
+                                style={{ flex: 1, padding: '0.4rem 0.6rem', fontSize: '0.85rem' }}
+                              />
+                              <input
+                                type="time"
+                                value={newBreak.start}
+                                onChange={(e) => setNewBreak({ ...newBreak, start: e.target.value })}
+                                className="production-textbox"
+                                style={{ width: '100px', padding: '0.4rem 0.6rem', fontSize: '0.85rem' }}
+                              />
+                              <input
+                                type="time"
+                                value={newBreak.end}
+                                onChange={(e) => setNewBreak({ ...newBreak, end: e.target.value })}
+                                className="production-textbox"
+                                style={{ width: '100px', padding: '0.4rem 0.6rem', fontSize: '0.85rem' }}
+                              />
+                              <button className="btn btn-sm btn-info" onClick={async () => {
+                                if (!newBreak.name || !newBreak.start || !newBreak.end) {
+                                  setError('Mola bilgilerini doldurun');
+                                  return;
+                                }
+                                await fetch('http://localhost:7001/api/shiftbreaks', {
+                                  method: 'POST',
+                                  headers: { 'Content-Type': 'application/json' },
+                                  body: JSON.stringify({
+                                    shiftId: s.id,
+                                    name: newBreak.name,
+                                    startTime: newBreak.start + ':00',
+                                    endTime: newBreak.end + ':00',
+                                    isActive: true
+                                  })
+                                });
+                                setNewBreak({ name: '', start: '12:00', end: '13:00' });
+                                loadShiftBreaks(s.id);
+                                setSuccess('Mola eklendi');
+                              }} style={{ padding: '0.4rem 0.8rem', fontSize: '0.85rem', whiteSpace: 'nowrap' }}>+ Ekle</button>
+                            </div>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </React.Fragment>
+                  );
+                })}
+                {shifts.length === 0 && (
+                  <tr>
+                    <td colSpan={6} style={{ textAlign: 'center', color: '#6c757d' }}>Kayıtlı vardiya bulunamadı.</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
+  const handleTabClick = (tab: 'employees' | 'machines' | 'management' | 'reports' | 'reportCharts' | 'efficiency' | 'planning') => {
+    setActiveTab(tab);
+    if (tab !== 'reports') setShowReportSubMenu(false);
+    if (tab !== 'management') setShowManagementSubMenu(false);
+    if (tab !== 'reportCharts') setShowReportChartSubMenu(false);
+    if (tab !== 'planning') setShowPlanningSubMenu(false);
+  };
+
+  
+
+  const renderReportChartsTab = () => {
+    // Alt menüye göre içerik render et
+    if (activeReportChartSubTab === 'production-charts') {
+      return (
+        <div className="admin-content-section">
+          <h2>📋 Üretim Emirleri Grafikleri</h2>
+          <div className="report-filters" style={{ marginTop: '8px', display: 'flex', gap: '8px', alignItems: 'center' }}>
+            <input type="date" className="form-input" value={reportStart} onChange={(e)=>setReportStart(e.target.value)} style={{ width: '140px', padding: '6px 8px', fontSize: '13px' }} />
+            <input type="date" className="form-input" value={reportEnd} onChange={(e)=>setReportEnd(e.target.value)} style={{ width: '140px', padding: '6px 8px', fontSize: '13px' }} />
+            <button className="btn btn-primary" onClick={fetchReports} style={{ padding: '6px 12px', fontSize: '13px' }}>Grafikleri Güncelle</button>
+          </div>
+
+          {productionOrderChartData && productionOrderChartData.length > 0 ? (
+            <div style={{ marginTop: '16px' }}>
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginBottom: '8px' }}>
+                <div style={{ fontWeight: 600 }}>📊 Üretim Emirleri - Planlanan vs Gerçekleşen</div>
+              </div>
+              
+              {/* Modern Column Chart */}
+              <div style={{ 
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
+                gap: '20px', 
+                padding: '20px',
+                background: '#f8f9fa',
+                borderRadius: '8px',
+                marginTop: '16px'
+              }}>
+                {productionOrderChartData.map((order, index) => {
+                  // Tüm değerler arasından maksimumu bul (tüm siparişler için)
+                  const allPlanned = productionOrderChartData.map(o => o.plannedQuantity);
+                  const allActual = productionOrderChartData.map(o => o.actualQuantity);
+                  const maxValue = Math.max(...allPlanned, ...allActual, 1);
+                  
+                  const plannedHeight = (order.plannedQuantity / maxValue) * 100;
+                  const actualHeight = (order.actualQuantity / maxValue) * 100;
+                  const progressPercent = order.plannedQuantity > 0 ? (order.actualQuantity / order.plannedQuantity) * 100 : 0;
+                  
+                  // Debug için - HER sipariş için göster
+                  console.log('📊 ÇUBUK BOYUTU DEBUG:', {
+                    orderCode: order.orderCode,
+                    planned: order.plannedQuantity,
+                    actual: order.actualQuantity,
+                    maxValue: maxValue,
+                    plannedHeight: plannedHeight.toFixed(1) + '%',
+                    actualHeight: actualHeight.toFixed(1) + '%',
+                    'ÇUBUKLAR FARKLI MI?': plannedHeight !== actualHeight ? '✅ EVET' : '❌ HAYIR AYNI!'
+                  });
+                  
+                  return (
+                    <div key={order.id} style={{ 
+                      padding: '20px',
+                      background: 'white',
+                      borderRadius: '12px',
+                      boxShadow: '0 2px 8px rgba(0,0,0,0.1)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '15px'
+                    }}>
+                      {/* Başlık */}
+                      <div style={{ textAlign: 'center' }}>
+                        <div style={{ fontWeight: '700', fontSize: '16px', color: '#1f2937', marginBottom: '4px' }}>
+                          {order.orderCode}
+                        </div>
+                        <div style={{ fontSize: '13px', color: '#6b7280' }}>
+                          {order.productName} • {order.machineName}
+                        </div>
+                        <div style={{ 
+                          fontSize: '20px', 
+                          color: progressPercent >= 100 ? '#059669' : progressPercent >= 80 ? '#d97706' : '#dc2626',
+                          fontWeight: '700',
+                          marginTop: '8px'
+                        }}>
+                          %{progressPercent.toFixed(0)}
+                        </div>
+                      </div>
+                      
+                      {/* Column Chart - TAMAMEN YENİ YAKLAŞIM */}
+                      <div style={{ 
+                        display: 'flex', 
+                        justifyContent: 'center',
+                        gap: '50px',
+                        padding: '20px'
+                      }}>
+                        {/* Planlanan Çubuk */}
+                        <div style={{ textAlign: 'center', width: '80px' }}>
+                          <div style={{ fontSize: '16px', fontWeight: '700', color: '#3b82f6', marginBottom: '8px' }}>
+                            {order.plannedQuantity}
+                          </div>
+                          <div style={{ height: '200px', display: 'flex', alignItems: 'flex-end', justifyContent: 'center' }}>
+                            <div style={{
+                              width: '60px',
+                              height: `${plannedHeight}%`,
+                              background: 'linear-gradient(180deg, #60a5fa 0%, #3b82f6 100%)',
+                              borderRadius: '6px 6px 0 0',
+                              boxShadow: '0 4px 10px rgba(59, 130, 246, 0.4)',
+                              border: '2px solid #3b82f6',
+                              minHeight: '5px'
+                            }}></div>
+                          </div>
+                          <div style={{ fontSize: '13px', fontWeight: '600', color: '#374151', marginTop: '8px' }}>
+                            Planlanan
+                          </div>
+                        </div>
+                        
+                        {/* Gerçekleşen Çubuk */}
+                        <div style={{ textAlign: 'center', width: '80px' }}>
+                          <div style={{ 
+                            fontSize: '16px', 
+                            fontWeight: '700', 
+                            color: progressPercent >= 100 ? '#10b981' : progressPercent >= 80 ? '#f59e0b' : '#ef4444',
+                            marginBottom: '8px'
+                          }}>
+                            {order.actualQuantity}
+                          </div>
+                          <div style={{ height: '200px', display: 'flex', alignItems: 'flex-end', justifyContent: 'center' }}>
+                            <div style={{
+                              width: '60px',
+                              height: `${actualHeight}%`,
+                              background: progressPercent >= 100 
+                                ? 'linear-gradient(180deg, #34d399 0%, #10b981 100%)'
+                                : progressPercent >= 80 
+                                ? 'linear-gradient(180deg, #fbbf24 0%, #f59e0b 100%)'
+                                : 'linear-gradient(180deg, #f87171 0%, #ef4444 100%)',
+                              borderRadius: '6px 6px 0 0',
+                              boxShadow: progressPercent >= 100 
+                                ? '0 4px 10px rgba(16, 185, 129, 0.4)'
+                                : progressPercent >= 80 
+                                ? '0 4px 10px rgba(245, 158, 11, 0.4)'
+                                : '0 4px 10px rgba(239, 68, 68, 0.4)',
+                              border: `2px solid ${progressPercent >= 100 ? '#10b981' : progressPercent >= 80 ? '#f59e0b' : '#ef4444'}`,
+                              minHeight: '5px'
+                            }}></div>
+                          </div>
+                          <div style={{ fontSize: '13px', fontWeight: '600', color: '#374151', marginTop: '8px' }}>
+                            Gerçekleşen
+                          </div>
+                        </div>
+                      </div>
+                      
+                      {/* Durum Badge - Alt kısımda */}
+                      <div style={{ textAlign: 'center', paddingTop: '12px', borderTop: '2px solid #e5e7eb' }}>
+                        <span style={{
+                          padding: '6px 14px',
+                          borderRadius: '20px',
+                          fontSize: '12px',
+                          fontWeight: '600',
+                          background: order.status === 'Completed' ? '#dcfce7' : 
+                                     order.status === 'InProgress' ? '#fef3c7' : 
+                                     order.status === 'Planned' ? '#e0e7ff' : '#fecaca',
+                          color: order.status === 'Completed' ? '#166534' : 
+                                 order.status === 'InProgress' ? '#92400e' : 
+                                 order.status === 'Planned' ? '#3730a3' : '#991b1b',
+                          boxShadow: '0 2px 4px rgba(0,0,0,0.1)'
+                        }}>
+                          {order.status === 'Planned' && '📅 Planlanan'}
+                          {order.status === 'InProgress' && '⚙️ Devam Eden'}
+                          {order.status === 'Completed' && '✅ Tamamlandı'}
+                          {order.status === 'Cancelled' && '❌ İptal'}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              
+              {/* Özet İstatistikler */}
+              <div style={{ 
+                display: 'grid', 
+                gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', 
+                gap: '16px', 
+                marginTop: '20px' 
+              }}>
+                {(() => {
+                  const totalPlanned = productionOrderChartData.reduce((sum, order) => sum + order.plannedQuantity, 0);
+                  const totalActual = productionOrderChartData.reduce((sum, order) => sum + order.actualQuantity, 0);
+                  const completedOrders = productionOrderChartData.filter(order => order.status === 'Completed').length;
+                  const inProgressOrders = productionOrderChartData.filter(order => order.status === 'InProgress').length;
+                  const plannedOrders = productionOrderChartData.filter(order => order.status === 'Planned').length;
+                  const overallProgress = totalPlanned > 0 ? (totalActual / totalPlanned) * 100 : 0;
+                  
+                  return (
+                    <>
+                      <div style={{ 
+                        padding: '16px', 
+                        background: 'white', 
+                        borderRadius: '8px', 
+                        boxShadow: '0 1px 3px rgba(0,0,0,0.1)',
+                        textAlign: 'center'
+                      }}>
+                        <div style={{ fontSize: '24px', fontWeight: '700', color: '#1f2937' }}>
+                          {totalPlanned.toLocaleString()}
+                        </div>
+                        <div style={{ fontSize: '12px', color: '#6b7280', marginTop: '4px' }}>
+                          Toplam Planlanan
+                        </div>
+                      </div>
+                      
+                      <div style={{ 
+                        padding: '16px', 
+                        background: 'white', 
+                        borderRadius: '8px', 
+                        boxShadow: '0 1px 3px rgba(0,0,0,0.1)',
+                        textAlign: 'center'
+                      }}>
+                        <div style={{ fontSize: '24px', fontWeight: '700', color: '#059669' }}>
+                          {totalActual.toLocaleString()}
+                        </div>
+                        <div style={{ fontSize: '12px', color: '#6b7280', marginTop: '4px' }}>
+                          Toplam Gerçekleşen
+                        </div>
+                      </div>
+                      
+                      <div style={{ 
+                        padding: '16px', 
+                        background: 'white', 
+                        borderRadius: '8px', 
+                        boxShadow: '0 1px 3px rgba(0,0,0,0.1)',
+                        textAlign: 'center'
+                      }}>
+                        <div style={{ fontSize: '24px', fontWeight: '700', color: overallProgress >= 100 ? '#059669' : overallProgress >= 80 ? '#d97706' : '#dc2626' }}>
+                          {overallProgress.toFixed(1)}%
+                        </div>
+                        <div style={{ fontSize: '12px', color: '#6b7280', marginTop: '4px' }}>
+                          Genel İlerleme
+                        </div>
+                      </div>
+                      
+                      <div style={{ 
+                        padding: '16px', 
+                        background: 'white', 
+                        borderRadius: '8px', 
+                        boxShadow: '0 1px 3px rgba(0,0,0,0.1)',
+                        textAlign: 'center'
+                      }}>
+                        <div style={{ fontSize: '24px', fontWeight: '700', color: '#1f2937' }}>
+                          {completedOrders}
+                        </div>
+                        <div style={{ fontSize: '12px', color: '#6b7280', marginTop: '4px' }}>
+                          Tamamlanan Emirler
+                        </div>
+                      </div>
+                    </>
+                  );
+                })()}
+              </div>
+            </div>
+          ) : (
+            <div style={{ marginTop: '16px', padding: '20px', textAlign: 'center', color: '#6c757d' }}>
+              Üretim emri verisi yok. Lütfen tarih seçip "Grafikleri Güncelle" butonuna basın.
+            </div>
+          )}
+        </div>
+      );
+    } else if (activeReportChartSubTab === 'machine-charts') {
+      return (
+        <div className="admin-content-section">
+          <h2>🏭 Makine Grafikler</h2>
+          <div className="report-filters" style={{ marginTop: '8px', display: 'flex', gap: '8px', alignItems: 'center' }}>
+            <input type="date" className="form-input" value={reportStart} onChange={(e)=>setReportStart(e.target.value)} style={{ width: '140px', padding: '6px 8px', fontSize: '13px' }} />
+            <input type="date" className="form-input" value={reportEnd} onChange={(e)=>setReportEnd(e.target.value)} style={{ width: '140px', padding: '6px 8px', fontSize: '13px' }} />
+            <button className="btn btn-primary" onClick={fetchReports} style={{ padding: '6px 12px', fontSize: '13px' }}>Grafikleri Güncelle</button>
+          </div>
+
+          {machineReport && machineReport.length > 0 ? (
+            <div style={{ marginTop: '16px' }}>
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginBottom: '8px' }}>
+                <div style={{ fontWeight: 600 }}>🏭 Makine Verimliliği</div>
+                <select className="form-select" style={{ maxWidth: 220 }} value={machineChartMachineId} onChange={(e)=>setMachineChartMachineId(e.target.value)}>
+                  <option value="all">Tümü (ortalama)</option>
+                  {machineReport.map((m:any)=> (
+                    <option key={m.machineId || m.machineName} value={String(m.machineId || m.machineName)}>{m.machineName}</option>
+                  ))}
+                </select>
+              </div>
+              {(() => {
+                // Makine seçimi: ID'ye göre bul
+                const selectedMachineId = machineChartMachineId === 'all' ? null : Number(machineChartMachineId);
+                const pick = selectedMachineId === null ? null : machineReport.find((x:any)=> Number(x.machineId) === selectedMachineId);
+                const list = pick ? [pick] : machineReport;
+                const avg = (arr:number[]) => (arr.length ? arr.reduce((a,c)=> a+Number(c||0),0)/arr.length : 0);
+                
+                // Ortalama değerleri hesapla
+                const operatingHours = avg(list.map((r:any)=> Number(r.operatingHours || 0)));
+                
+                // BreakdownDetails üzerinden kategorileri ayır - Geliştirilmiş normalize fonksiyonu
+                const norm = (s:string)=> {
+                  if (!s) return '';
+                  return s.toLowerCase()
+                    .replace(/ı/g,'i')
+                    .replace(/ğ/g,'g')
+                    .replace(/ü/g,'u')
+                    .replace(/ş/g,'s')
+                    .replace(/ö/g,'o')
+                    .replace(/ç/g,'c')
+                    .replace(/\s+/g, '') // Boşlukları kaldır
+                    .trim();
+                };
+                
+                const sumWhere = (r:any, pred:(rs:string)=>boolean) => {
+                  // Backend'den gelen property isimleri PascalCase (BreakdownDetails, Reason, DurationHours)
+                  const arr = (r.breakdownDetails || r.BreakdownDetails || []) as any[];
+                  return arr.reduce((acc:number, d:any)=> {
+                    const reasonRaw = d.reason || d.Reason || '';
+                    const rs = norm(reasonRaw);
+                    const durHours = d.durationHours || d.DurationHours || 0;
+                    return acc + (pred(rs) ? Number(durHours) : 0);
+                  }, 0);
+                };
+                
+                // Reason eşleştirme - Toplu Mola kaldırıldı
+                const arizaHours = avg(list.map((r:any)=> sumWhere(r, (rs)=> 
+                  rs.includes('ariza') || rs.includes('makine') || rs === '2' || rs === 'makineeventtype.ariza'
+                )));
+                const iplikHours = avg(list.map((r:any)=> sumWhere(r, (rs)=> 
+                  rs.includes('iplik') || rs.includes('degisim') || rs === '3' || rs === 'makineeventtype.iplikdegisimi'
+                )));
+                const digerHours = avg(list.map((r:any)=> sumWhere(r, (rs)=> 
+                  rs.includes('diger') || rs === '4' || rs === 'makineeventtype.diger'
+                )));
+                const tanimsizHours = avg(list.map((r:any)=> sumWhere(r, (rs)=> 
+                  rs.includes('tanimsiz') || rs.includes('tanımsız') || rs === '5' || rs === 'makineeventtype.tanimsiz' || rs === 'makineeventtype.tanımsız'
+                )));
+                
+                const breakdownTotal = arizaHours + iplikHours + digerHours + tanimsizHours; // Toplu mola kaldırıldı
+                
+                // Vardiya saatleri - Backend'den gelen veya varsayılan
+                const totalShiftHours = (typeof activeShiftHours === 'number' && activeShiftHours > 0) ? activeShiftHours : 0;
+                // Boş süre = Vardiya - (Çalışma + Duruş)
+                // Eğer vardiya yoksa veya vardiya < toplam, boş süre 0
+                const idle = totalShiftHours > 0 ? Math.max(0, totalShiftHours - operatingHours - breakdownTotal) : 0;
+                
+                const sum = operatingHours + breakdownTotal + idle;
+                const size = 240; const stroke = 22; const radius = (size - stroke) / 2;
+                
+                const fmtHM = (h:number) => { const hrs = Math.floor(h); const mins = Math.round((h - hrs) * 60); return hrs > 0 ? `${hrs} s ${mins} dk` : `${mins} dk`; };
+                const avgEffPercent = list.length ? (list.reduce((a:number,c:any)=> a + Number(c.efficiencyPercent||0), 0) / list.length) : 0;
+                
+                // Backend'den SAAT (hours) cinsinden geliyor - DAKIKAYA çevir
+                const arizaMin = Math.round((arizaHours || 0) * 60);
+                const iplikMin = Math.round((iplikHours || 0) * 60);
+                const digerMin = Math.round((digerHours || 0) * 60);
+                const tanimsizMin = ((tanimsizHours || 0) * 60);
+                const etkinCalismaMin = Math.round((operatingHours || 0) * 60);
+
+                // Vardiya toplamını dakika bazında belirle
+                const hasShift = typeof activeShiftHours === 'number' && !isNaN(Number(activeShiftHours)) && Number(activeShiftHours) > 0;
+                const totalShiftMinutes = hasShift ? Math.round(Number(activeShiftHours) * 60) : (etkinCalismaMin + arizaMin + iplikMin + digerMin + tanimsizMin);
+                const idleMin = Math.max(0, totalShiftMinutes - (etkinCalismaMin + arizaMin + iplikMin + digerMin + tanimsizMin));
+
+                const fmtHMm = (min:number) => {
+                  const total = Number(min||0);
+                  const h = Math.floor(total / 60);
+                  const m = total % 60;
+                  const mFormatted = m < 1 ? m.toFixed(1) : Math.round(m);
+                  return h ? `${h} s ${mFormatted} dk` : `${mFormatted} dk`;
+                };
+                
+                const legendItems = [
+                  { color: '#16a34a', label: 'Etkin Çalışma', value: etkinCalismaMin },
+                  { color: '#dc2626', label: 'Arıza', value: arizaMin },
+                  { color: '#8b5cf6', label: 'İplik Değişimi', value: iplikMin },
+                  { color: '#64748b', label: 'Diğer', value: digerMin },
+                  { color: '#fbbf24', label: 'Tanımsız Duruş', value: tanimsizMin },
+                  { color: '#94a3b8', label: 'Boş Süre (Vardiya)', value: idleMin }
+                ];
+
+                // Pie toplamını legend üzerinden dakika bazında hesapla
+                const totalPieMin = legendItems.reduce((a,c)=> a + Number(c.value||0), 0);
+                const pieAngles = legendItems.map(x=> totalPieMin ? (x.value/totalPieMin)*360 : 0);
+                
+                return (
+                  <div style={{ display:'flex', alignItems:'center', gap:'24px', flexWrap:'wrap', justifyContent: 'center', padding: '20px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center' }}>
+                      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
+                        {/* Arka plan çemberi */}
+                        <circle cx={size/2} cy={size/2} r={radius} stroke="#e5e7eb" strokeWidth={stroke} fill="none" />
+                        {(() => {
+                          const createArc = (startAngle: number, endAngle: number, color: string) => {
+                            if (endAngle <= startAngle) return null;
+                            if (endAngle - startAngle >= 359.9) {
+                              return <circle key={color} cx={size/2} cy={size/2} r={radius} stroke={color} strokeWidth={stroke} fill="none" />;
+                            }
+                            const polarToCartesian = (cx: number, cy: number, r: number, angle: number) => {
+                              const rad = (angle - 90) * Math.PI / 180.0;
+                              return { x: cx + (r * Math.cos(rad)), y: cy + (r * Math.sin(rad)) };
+                            };
+                            const start = polarToCartesian(size/2, size/2, radius, endAngle);
+                            const end = polarToCartesian(size/2, size/2, radius, startAngle);
+                            const largeArcFlag = endAngle - startAngle <= 180 ? "0" : "1";
+                            const d = [
+                              "M", start.x, start.y,
+                              "A", radius, radius, 0, largeArcFlag, 0, end.x, end.y
+                            ].join(" ");
+                            return <path key={`${color}-${startAngle}`} d={d} stroke={color} strokeWidth={stroke} fill="none" />;
+                          };
+                          
+                          const graphSum = operatingHours + breakdownTotal + idle;
+                          
+                          if (graphSum <= 0) {
+                            return <circle cx={size/2} cy={size/2} r={radius} stroke="#e5e7eb" strokeWidth={stroke} fill="none" />;
+                          }
+                          
+                          const opAngle = (operatingHours / graphSum) * 360;
+                          const arizaAngle = (arizaHours / graphSum) * 360;
+                          const iplikAngle = (iplikHours / graphSum) * 360;
+                          const digerAngle = (digerHours / graphSum) * 360;
+                          const tanimsizAngle = (tanimsizHours / graphSum) * 360;
+                          const idleAngle = (idle / graphSum) * 360;
+
+                          const arcs = [];
+                          let currentAngle = 0;
+                          
+                          if (opAngle > 0) {
+                            arcs.push({ start: currentAngle, end: currentAngle + opAngle, color: '#16a34a', label: 'Etkin Çalışma', value: etkinCalismaMin });
+                            currentAngle += opAngle;
+                          }
+                          if (arizaAngle > 0) {
+                            arcs.push({ start: currentAngle, end: currentAngle + arizaAngle, color: '#dc2626', label: 'Arıza', value: arizaMin });
+                            currentAngle += arizaAngle;
+                          }
+                          if (iplikAngle > 0) {
+                            arcs.push({ start: currentAngle, end: currentAngle + iplikAngle, color: '#8b5cf6', label: 'İplik Değişimi', value: iplikMin });
+                            currentAngle += iplikAngle;
+                          }
+                          if (digerAngle > 0) {
+                            arcs.push({ start: currentAngle, end: currentAngle + digerAngle, color: '#64748b', label: 'Diğer', value: digerMin });
+                            currentAngle += digerAngle;
+                          }
+                          if (tanimsizAngle > 0) {
+                            arcs.push({ start: currentAngle, end: currentAngle + tanimsizAngle, color: '#fbbf24', label: 'Tanımsız Duruş', value: tanimsizMin });
+                            currentAngle += tanimsizAngle;
+                          }
+                          if (idleAngle > 0) {
+                            arcs.push({ start: currentAngle, end: currentAngle + idleAngle, color: '#94a3b8', label: 'Boş Süre', value: idleMin });
+                            currentAngle += idleAngle;
+                          }
+                          
+                          return (
+                            <>
+                              {arcs.map((arc, idx) => createArc(arc.start, arc.end, arc.color))}
+                            </>
+                          );
+                        })()}
+                        <text x={size/2} y={size/2} dominantBaseline="middle" textAnchor="middle" fontSize="20" fontWeight="700">%{avgEffPercent.toFixed(1)}</text>
+                      </svg>
+                    </div>
+                    <div style={{ display:'grid', gap:'8px', minWidth: 280 }}>
+                      {legendItems.map((item, i) => (
+                        <div key={i} style={{ display:'flex', alignItems:'center', gap:'10px' }}>
+                          <span style={{ width:16, height:16, background:item.color, display:'inline-block', borderRadius:3 }}></span>
+                          <span style={{ fontSize: '14px' }}>{item.label}: <strong>{fmtHMm(item.value as number)}</strong></span>
+                        </div>
+                      ))}
+                      <div style={{ display:'flex', alignItems:'center', gap:'10px', marginTop: '4px', paddingTop: '8px', borderTop: '1px solid #e5e7eb' }}>
+                        <span style={{ width:16, height:16, background:'#2563eb', display:'inline-block', borderRadius:3 }}></span>
+                        <span style={{ fontSize: '14px' }}>Toplam Çalışma: <strong>{fmtHMm(totalShiftMinutes)}</strong></span>
+                      </div>
+                    </div>
+                    {/* Seçili makine için ham event listesi */}
+                    {(() => {
+                      const pick = machineChartMachineId === 'all' ? null : (machineReport.find((x:any)=> String(x.machineId || x.machineName) === machineChartMachineId) || null);
+                      if (!pick) return null;
+                      const fmtHMm = (iso:string) => { const d=new Date(iso); const hh=String(d.getHours()).padStart(2,'0'); const mm=String(d.getMinutes()).padStart(2,'0'); return `${hh}:${mm}`; };
+                      const reasonOf = (ev:any) => (ev.reason ?? ev.Reason ?? '-') as string;
+                      const durMin = (ev:any) => {
+                        const s = new Date(ev.startTime ?? ev.StartTime).getTime();
+                        const e = (ev.endTime ?? ev.EndTime) ? new Date(ev.endTime ?? ev.EndTime).getTime() : Date.now();
+                        return Math.max(0, Math.round((e - s) / 60000));
+                      };
+                      const onlyBreaks = (machineChartEvents||[]).filter((ev:any)=> (ev.eventType ?? ev.EventType) != null && (ev.endTime ?? ev.EndTime) != null);
+                      if (onlyBreaks.length === 0) return null;
+                      return (
+                        <div style={{ width:'100%', maxWidth: 720 }}>
+                          <div style={{ fontWeight:600, marginTop: 8 }}>Duruş Detayları</div>
+                          <ul style={{ margin: 0, paddingLeft: '18px' }}>
+                            {onlyBreaks.map((ev:any, i:number)=> (
+                              <li key={i} style={{ fontSize: '13px' }}>
+                                {fmtHMm(ev.startTime ?? ev.StartTime)}–{fmtHMm(ev.endTime ?? ev.EndTime)} {reasonOf(ev)} ({durMin(ev)} dk)
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                );
+              })()}
+            </div>
+          ) : (
+            <div style={{ marginTop: '16px', padding: '20px', textAlign: 'center', color: '#6c757d' }}>
+              Grafik verileri yok. Lütfen tarih seçip "Grafikleri Güncelle" butonuna basın.
+            </div>
+          )}
+        </div>
+      );
+    } else if (activeReportChartSubTab === 'tailoring-charts') {
+      return (
+        <div className="admin-content-section">
+          <h2>✂️ Terzilik İstasyonları - Planlanan vs Gerçekleşen</h2>
+          <div className="report-filters" style={{ marginTop: '8px', display: 'flex', gap: '8px', alignItems: 'center' }}>
+            <input type="date" className="form-input" value={reportStart} onChange={(e)=>setReportStart(e.target.value)} style={{ width: '140px', padding: '6px 8px', fontSize: '13px' }} />
+            <input type="date" className="form-input" value={reportEnd} onChange={(e)=>setReportEnd(e.target.value)} style={{ width: '140px', padding: '6px 8px', fontSize: '13px' }} />
+            <button className="btn btn-primary" onClick={fetchReports} style={{ padding: '6px 12px', fontSize: '13px' }}>Grafikleri Güncelle</button>
+          </div>
+          <div style={{ marginTop: '8px', fontSize: '13px', color: '#6b7280' }}>
+            Terzilik istasyonları için planlanan ve gerçekleşen üretim miktarları...
+          </div>
+          {tailoringStations && tailoringStations.length > 0 ? (
+            <div style={{ 
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
+              gap: '20px', 
+              padding: '20px',
+              background: '#f8f9fa',
+              borderRadius: '8px',
+              marginTop: '16px'
+            }}>
+              {tailoringStations.map((station: any) => {
+                // Tüm istasyonlar arasından maksimumu bul
+                const allPlanned = tailoringStations.map((s: any) => s.plannedQuantity || 0);
+                const allActual = tailoringStations.map((s: any) => s.currentQuantity || 0);
+                const maxValue = Math.max(...allPlanned, ...allActual, 1);
+                
+                const plannedHeight = ((station.plannedQuantity || 0) / maxValue) * 100;
+                const actualHeight = ((station.currentQuantity || 0) / maxValue) * 100;
+                const progressPercent = station.plannedQuantity > 0 ? (station.currentQuantity / station.plannedQuantity) * 100 : 0;
+                
+                return (
+                  <div key={station.id} style={{ 
+                    padding: '20px',
+                    background: 'white',
+                    borderRadius: '12px',
+                    boxShadow: '0 2px 8px rgba(0,0,0,0.1)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '15px'
+                  }}>
+                    {/* Başlık */}
+                    <div style={{ textAlign: 'center' }}>
+                      <div style={{ fontWeight: '700', fontSize: '16px', color: '#1f2937', marginBottom: '4px' }}>
+                        {station.name}
+                      </div>
+                      <div style={{ fontSize: '13px', color: '#6b7280' }}>
+                        {station.productName}
+                      </div>
+                      <div style={{ 
+                        fontSize: '20px', 
+                        color: progressPercent >= 100 ? '#059669' : progressPercent >= 80 ? '#d97706' : '#dc2626',
+                        fontWeight: '700',
+                        marginTop: '8px'
+                      }}>
+                        %{progressPercent.toFixed(0)}
+                      </div>
+                    </div>
+                    
+                    {/* Column Chart - YENİ YAKLAŞIM */}
+                    <div style={{ 
+                      display: 'flex', 
+                      justifyContent: 'center',
+                      gap: '50px',
+                      padding: '20px'
+                    }}>
+                      {/* Planlanan Çubuk */}
+                      <div style={{ textAlign: 'center', width: '80px' }}>
+                        <div style={{ fontSize: '16px', fontWeight: '700', color: '#3b82f6', marginBottom: '8px' }}>
+                          {station.plannedQuantity}
+                        </div>
+                        <div style={{ height: '200px', display: 'flex', alignItems: 'flex-end', justifyContent: 'center' }}>
+                          <div style={{
+                            width: '60px',
+                            height: `${plannedHeight}%`,
+                            background: 'linear-gradient(180deg, #60a5fa 0%, #3b82f6 100%)',
+                            borderRadius: '6px 6px 0 0',
+                            boxShadow: '0 4px 10px rgba(59, 130, 246, 0.4)',
+                            border: '2px solid #3b82f6',
+                            minHeight: '5px'
+                          }}></div>
+                        </div>
+                        <div style={{ fontSize: '13px', fontWeight: '600', color: '#374151', marginTop: '8px' }}>
+                          Planlanan
+                        </div>
+                      </div>
+                      
+                      {/* Gerçekleşen Çubuk */}
+                      <div style={{ textAlign: 'center', width: '80px' }}>
+                        <div style={{ 
+                          fontSize: '16px', 
+                          fontWeight: '700', 
+                          color: progressPercent >= 100 ? '#10b981' : progressPercent >= 80 ? '#f59e0b' : '#ef4444',
+                          marginBottom: '8px'
+                        }}>
+                          {station.currentQuantity || 0}
+                        </div>
+                        <div style={{ height: '200px', display: 'flex', alignItems: 'flex-end', justifyContent: 'center' }}>
+                          <div style={{
+                            width: '60px',
+                            height: `${actualHeight}%`,
+                            background: progressPercent >= 100 
+                              ? 'linear-gradient(180deg, #34d399 0%, #10b981 100%)'
+                              : progressPercent >= 80 
+                              ? 'linear-gradient(180deg, #fbbf24 0%, #f59e0b 100%)'
+                              : 'linear-gradient(180deg, #f87171 0%, #ef4444 100%)',
+                            borderRadius: '6px 6px 0 0',
+                            boxShadow: progressPercent >= 100 
+                              ? '0 4px 10px rgba(16, 185, 129, 0.4)'
+                              : progressPercent >= 80 
+                              ? '0 4px 10px rgba(245, 158, 11, 0.4)'
+                              : '0 4px 10px rgba(239, 68, 68, 0.4)',
+                            border: `2px solid ${progressPercent >= 100 ? '#10b981' : progressPercent >= 80 ? '#f59e0b' : '#ef4444'}`,
+                            minHeight: '5px'
+                          }}></div>
+                        </div>
+                        <div style={{ fontSize: '13px', fontWeight: '600', color: '#374151', marginTop: '8px' }}>
+                          Gerçekleşen
+                        </div>
+                      </div>
+                    </div>
+                    
+                    {/* Durum Badge */}
+                    <div style={{ textAlign: 'center', paddingTop: '12px', borderTop: '2px solid #e5e7eb' }}>
+                      <span style={{
+                        padding: '6px 14px',
+                        borderRadius: '20px',
+                        fontSize: '12px',
+                        fontWeight: '600',
+                        background: station.status === 'Completed' ? '#dcfce7' : 
+                                   station.status === 'InProgress' ? '#fef3c7' : '#e0e7ff',
+                        color: station.status === 'Completed' ? '#166534' : 
+                               station.status === 'InProgress' ? '#92400e' : '#3730a3',
+                        boxShadow: '0 2px 4px rgba(0,0,0,0.1)'
+                      }}>
+                        {station.status === 'Planned' && '📅 Planlanan'}
+                        {station.status === 'InProgress' && '⚙️ Devam Eden'}
+                        {station.status === 'Completed' && '✅ Tamamlandı'}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div style={{ marginTop: '20px', textAlign: 'center', color: '#6b7280' }}>
+              Terzilik istasyonu bulunamadı.
+            </div>
+          )}
+        </div>
+      );
+    } else if (activeReportChartSubTab === 'packaging-charts') {
+      return (
+        <div className="admin-content-section">
+          <h2>📦 Paketleme İstasyonları - Planlanan vs Gerçekleşen</h2>
+          <div className="report-filters" style={{ marginTop: '8px', display: 'flex', gap: '8px', alignItems: 'center' }}>
+            <input type="date" className="form-input" value={reportStart} onChange={(e)=>setReportStart(e.target.value)} style={{ width: '140px', padding: '6px 8px', fontSize: '13px' }} />
+            <input type="date" className="form-input" value={reportEnd} onChange={(e)=>setReportEnd(e.target.value)} style={{ width: '140px', padding: '6px 8px', fontSize: '13px' }} />
+            <button className="btn btn-primary" onClick={fetchReports} style={{ padding: '6px 12px', fontSize: '13px' }}>Grafikleri Güncelle</button>
+          </div>
+          <div style={{ marginTop: '8px', fontSize: '13px', color: '#6b7280' }}>
+            Paketleme istasyonları için planlanan ve gerçekleşen üretim miktarları...
+          </div>
+          {packagingStations && packagingStations.length > 0 ? (
+            <div style={{ 
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
+              gap: '20px', 
+              padding: '20px',
+              background: '#f8f9fa',
+              borderRadius: '8px',
+              marginTop: '16px'
+            }}>
+              {packagingStations.map((station: any) => {
+                // currentQuantity veya packagedQuantity kullan (backend'den gelebilir)
+                const actualQty = station.currentQuantity ?? station.packagedQuantity ?? station.actualQuantity ?? 0;
+                const plannedQty = station.plannedQuantity || 0;
+                
+                // Tüm istasyonlar arasından maksimumu bul
+                const allPlanned = packagingStations.map((s: any) => s.plannedQuantity || 0);
+                const allActual = packagingStations.map((s: any) => s.currentQuantity ?? s.packagedQuantity ?? s.actualQuantity ?? 0);
+                const maxValue = Math.max(...allPlanned, ...allActual, 1);
+                
+                const plannedHeight = (plannedQty / maxValue) * 100;
+                const actualHeight = (actualQty / maxValue) * 100;
+                const progressPercent = plannedQty > 0 ? (actualQty / plannedQty) * 100 : 0;
+                
+                // Debug için
+                console.log('📦 PAKETLEME ÇUBUK DEBUG:', {
+                  stationName: station.name,
+                  planned: plannedQty,
+                  actual: actualQty,
+                  maxValue: maxValue,
+                  plannedHeight: plannedHeight.toFixed(1) + '%',
+                  actualHeight: actualHeight.toFixed(1) + '%',
+                  'ÇUBUKLAR FARKLI MI?': plannedHeight !== actualHeight ? '✅ EVET' : '❌ HAYIR AYNI!'
+                });
+                
+                return (
+                  <div key={station.id} style={{ 
+                    padding: '20px',
+                    background: 'white',
+                    borderRadius: '12px',
+                    boxShadow: '0 2px 8px rgba(0,0,0,0.1)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '15px'
+                  }}>
+                    {/* Başlık */}
+                    <div style={{ textAlign: 'center' }}>
+                      <div style={{ fontWeight: '700', fontSize: '16px', color: '#1f2937', marginBottom: '4px' }}>
+                        {station.name}
+                      </div>
+                      <div style={{ fontSize: '13px', color: '#6b7280' }}>
+                        {station.productName} • {station.availablePackagingTypes}
+                      </div>
+                      <div style={{ 
+                        fontSize: '20px', 
+                        color: progressPercent >= 100 ? '#059669' : progressPercent >= 80 ? '#d97706' : '#dc2626',
+                        fontWeight: '700',
+                        marginTop: '8px'
+                      }}>
+                        %{progressPercent.toFixed(0)}
+                      </div>
+                    </div>
+                    
+                    {/* Column Chart - YENİ YAKLAŞIM */}
+                    <div style={{ 
+                      display: 'flex', 
+                      justifyContent: 'center',
+                      gap: '50px',
+                      padding: '20px'
+                    }}>
+                      {/* Planlanan Çubuk */}
+                      <div style={{ textAlign: 'center', width: '80px' }}>
+                        <div style={{ fontSize: '16px', fontWeight: '700', color: '#3b82f6', marginBottom: '8px' }}>
+                          {plannedQty}
+                        </div>
+                        <div style={{ height: '200px', display: 'flex', alignItems: 'flex-end', justifyContent: 'center' }}>
+                          <div style={{
+                            width: '60px',
+                            height: `${plannedHeight}%`,
+                            background: 'linear-gradient(180deg, #60a5fa 0%, #3b82f6 100%)',
+                            borderRadius: '6px 6px 0 0',
+                            boxShadow: '0 4px 10px rgba(59, 130, 246, 0.4)',
+                            border: '2px solid #3b82f6',
+                            minHeight: '5px'
+                          }}></div>
+                        </div>
+                        <div style={{ fontSize: '13px', fontWeight: '600', color: '#374151', marginTop: '8px' }}>
+                          Planlanan
+                        </div>
+                      </div>
+                      
+                      {/* Gerçekleşen Çubuk */}
+                      <div style={{ textAlign: 'center', width: '80px' }}>
+                        <div style={{ 
+                          fontSize: '16px', 
+                          fontWeight: '700', 
+                          color: progressPercent >= 100 ? '#10b981' : progressPercent >= 80 ? '#f59e0b' : '#ef4444',
+                          marginBottom: '8px'
+                        }}>
+                          {actualQty}
+                        </div>
+                        <div style={{ height: '200px', display: 'flex', alignItems: 'flex-end', justifyContent: 'center' }}>
+                          <div style={{
+                            width: '60px',
+                            height: `${actualHeight}%`,
+                            background: progressPercent >= 100 
+                              ? 'linear-gradient(180deg, #34d399 0%, #10b981 100%)'
+                              : progressPercent >= 80 
+                              ? 'linear-gradient(180deg, #fbbf24 0%, #f59e0b 100%)'
+                              : 'linear-gradient(180deg, #f87171 0%, #ef4444 100%)',
+                            borderRadius: '6px 6px 0 0',
+                            boxShadow: progressPercent >= 100 
+                              ? '0 4px 10px rgba(16, 185, 129, 0.4)'
+                              : progressPercent >= 80 
+                              ? '0 4px 10px rgba(245, 158, 11, 0.4)'
+                              : '0 4px 10px rgba(239, 68, 68, 0.4)',
+                            border: `2px solid ${progressPercent >= 100 ? '#10b981' : progressPercent >= 80 ? '#f59e0b' : '#ef4444'}`,
+                            minHeight: '5px'
+                          }}></div>
+                        </div>
+                        <div style={{ fontSize: '13px', fontWeight: '600', color: '#374151', marginTop: '8px' }}>
+                          Gerçekleşen
+                        </div>
+                      </div>
+                    </div>
+                    
+                    {/* Durum Badge */}
+                    <div style={{ textAlign: 'center', paddingTop: '12px', borderTop: '2px solid #e5e7eb' }}>
+                      <span style={{
+                        padding: '6px 14px',
+                        borderRadius: '20px',
+                        fontSize: '12px',
+                        fontWeight: '600',
+                        background: station.status === 'Completed' ? '#dcfce7' : 
+                                   station.status === 'InProgress' ? '#fef3c7' : '#e0e7ff',
+                        color: station.status === 'Completed' ? '#166534' : 
+                               station.status === 'InProgress' ? '#92400e' : '#3730a3',
+                        boxShadow: '0 2px 4px rgba(0,0,0,0.1)'
+                      }}>
+                        {station.status === 'Planned' && '📅 Planlanan'}
+                        {station.status === 'InProgress' && '⚙️ Devam Eden'}
+                        {station.status === 'Completed' && '✅ Tamamlandı'}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div style={{ marginTop: '20px', textAlign: 'center', color: '#6b7280' }}>
+              Paketleme istasyonu bulunamadı.
+            </div>
+          )}
+        </div>
+      );
+    } else {
+      // employee-charts
+      return (
+        <div className="admin-content-section">
+          <h2>👥 Çalışan Grafikler</h2>
+          <div className="report-filters" style={{ marginTop: '8px', display: 'flex', gap: '8px', alignItems: 'center' }}>
+            <input type="date" className="form-input" value={reportStart} onChange={(e)=>setReportStart(e.target.value)} style={{ width: '140px', padding: '6px 8px', fontSize: '13px' }} />
+            <input type="date" className="form-input" value={reportEnd} onChange={(e)=>setReportEnd(e.target.value)} style={{ width: '140px', padding: '6px 8px', fontSize: '13px' }} />
+            <button className="btn btn-primary" onClick={fetchReports} style={{ padding: '6px 12px', fontSize: '13px' }}>Grafikleri Güncelle</button>
+          </div>
+
+          {employeeReport && employeeReport.length > 0 ? (
+            <div style={{ marginTop: '16px' }}>
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginBottom: '8px' }}>
+                <div style={{ fontWeight: 600 }}>👥 Çalışan Verimliliği</div>
+                <select className="form-select" style={{ maxWidth: 220 }} value={employeeChartEmployeeId} onChange={(e)=>setEmployeeChartEmployeeId(e.target.value)}>
+                  <option value="all">Tümü (ortalama)</option>
+                  {employeeReport.map((e:any, idx:number)=> (
+                    <option key={idx} value={String(e.employeeId || idx)}>{e.employeeName}</option>
+                  ))}
+                </select>
+              </div>
+              {(() => {
+                const pick = employeeChartEmployeeId === 'all' ? null : employeeReport.find((x:any, idx:number)=> String(x.employeeId || idx) === employeeChartEmployeeId);
+                const list = pick ? [pick] : employeeReport;
+                const avg = (arr:number[]) => (arr.length ? arr.reduce((a,c)=> a+Number(c||0),0)/arr.length : 0);
+                const totalAvg = avg(list.map((r:any)=> Number(r.totalWorkHours || 0)));
+                const breakAvg = avg(list.map((r:any)=> Number(r.personalBreakHours || 0)));
+                const machineDownAvg = avg(list.map((r:any)=> Number(r.machineDowntimeHours || 0))); // YENİ
+                // Backend'den gelen effectiveHours kullan, yoksa hesapla
+                const effectiveFromBackend = avg(list.map((r:any)=> Number(r.effectiveHours || 0)));
+                const effective = effectiveFromBackend > 0 ? effectiveFromBackend : Math.max(0, totalAvg - breakAvg);
+                const shift = Number(activeShiftHours || 0);
+                const idle = shift > 0 ? Math.max(0, shift - totalAvg - breakAvg - machineDownAvg) : 0;
+                // Vardiya varsa tüm bileşenleri, yoksa çalışma + molalar + makine duruşu
+                // sum hesaplama: vardiya varsa vardiya süresi, yoksa toplam çalışma + molalar + makine duruşu
+                let sum = 0;
+                if (shift > 0) {
+                    // Vardiya varsa: effective + break + machineDown + idle = shift
+                    sum = Math.max(shift, effective + breakAvg + machineDownAvg + idle);
+                } else {
+                    // Vardiya yoksa: toplam çalışma + molalar + makine duruşu
+                    sum = totalAvg + breakAvg + machineDownAvg;
+                }
+                // Eğer sum çok küçükse (0.01 saat = 36 saniye), minimum değer ver
+                if (sum < 0.01 && (totalAvg > 0 || breakAvg > 0 || machineDownAvg > 0 || effective > 0)) {
+                    sum = Math.max(totalAvg, effective) + breakAvg + machineDownAvg;
+                }
+                const size = 240; const stroke = 22; const radius = (size - stroke) / 2; const circ = 2 * Math.PI * radius;
+                
+                // Açı hesaplamaları - her dilim bir öncekinden başlar
+                let currentOffset = 0;
+                const lenEff = sum > 0 ? (circ * (effective / sum)) : 0;
+                const lenBrk = sum > 0 ? (circ * (breakAvg / sum)) : 0;
+                const lenMachineDown = sum > 0 ? (circ * (machineDownAvg / sum)) : 0; // YENİ
+                const lenIdle = sum > 0 ? (circ * (idle / sum)) : 0;
+                
+                const fmtHM = (h:number) => { const hrs = Math.floor(h); const mins = Math.round((h - hrs) * 60); return hrs > 0 ? `${hrs} s ${mins} dk` : `${mins} dk`; };
+                const avgEffPercent = list.length ? (list.reduce((a:number,c:any)=> a + Number(c.efficiencyPercent||0), 0) / list.length) : 0;
+                
+                return (
+                  <div style={{ display:'flex', alignItems:'center', gap:'24px', flexWrap:'wrap', justifyContent: 'center', padding: '20px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center' }}>
+                      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
+                        {/* Arka plan çemberi */}
+                        <circle cx={size/2} cy={size/2} r={radius} stroke="#e5e7eb" strokeWidth={stroke} fill="none" />
+                        {(() => {
+                          // Her dilim için path oluştur
+                          const createArc = (startAngle: number, endAngle: number, color: string) => {
+                            if (endAngle <= startAngle) return null;
+                            // Tam daire için (360 derece) özel durum - circle kullan
+                            if (endAngle - startAngle >= 359.9) {
+                              return <circle key={color} cx={size/2} cy={size/2} r={radius} stroke={color} strokeWidth={stroke} fill="none" />;
+                            }
+                            const start = polarToCartesian(size/2, size/2, radius, endAngle);
+                            const end = polarToCartesian(size/2, size/2, radius, startAngle);
+                            const largeArcFlag = endAngle - startAngle <= 180 ? "0" : "1";
+                            const d = [
+                              "M", start.x, start.y,
+                              "A", radius, radius, 0, largeArcFlag, 0, end.x, end.y
+                            ].join(" ");
+                            return <path key={color} d={d} stroke={color} strokeWidth={stroke} fill="none" />;
+                          };
+                          
+                          const polarToCartesian = (cx: number, cy: number, r: number, angle: number) => {
+                            const rad = (angle - 90) * Math.PI / 180.0;
+                            return { x: cx + (r * Math.cos(rad)), y: cy + (r * Math.sin(rad)) };
+                          };
+                          
+                          // Açıları hesapla (0-360 derece) - sum=0 kontrolü
+                          if (sum <= 0) {
+                            // Veri yoksa boş grafik göster
+                            return <circle cx={size/2} cy={size/2} r={radius} stroke="#e5e7eb" strokeWidth={stroke} fill="none" />;
+                          }
+                          
+                          // Açıları hesapla (0-360 derece arasında)
+                          const effAngle = (effective / sum) * 360;
+                          const brkAngle = (breakAvg / sum) * 360;
+                          const machineDownAngle = (machineDownAvg / sum) * 360;
+                          const idleAngle = (idle / sum) * 360;
+
+                          // Açıları sırayla biriktirerek hesapla
+                          const angles = [
+                            { start: 0, end: effAngle, color: "#16a34a" },
+                            { start: effAngle, end: effAngle + brkAngle, color: "#f59e0b" },
+                            { start: effAngle + brkAngle, end: effAngle + brkAngle + machineDownAngle, color: "#eab308" },
+                            { start: effAngle + brkAngle + machineDownAngle, end: effAngle + brkAngle + machineDownAngle + idleAngle, color: "#64748b" }
+                          ];
+                          
+                          return (
+                            <>
+                              {angles.map((angle, idx) => {
+                                if (angle.end - angle.start > 0.1) {
+                                  return createArc(angle.start, angle.end, angle.color);
+                                }
+                                return null;
+                              })}
+                            </>
+                          );
+                        })()}
+                        <text x="50%" y="50%" dominantBaseline="middle" textAnchor="middle" fontSize="20" fontWeight="700">%{avgEffPercent.toFixed(1)}</text>
+                      </svg>
+                    </div>
+                    <div style={{ display:'grid', gap:'8px', minWidth: 280 }}>
+                      <div style={{ display:'flex', alignItems:'center', gap:'10px' }}><span style={{ width:16, height:16, background:'#16a34a', display:'inline-block', borderRadius:3 }}></span><span style={{ fontSize: '14px' }}>Etkin Süre: <strong>{fmtHM(effective)}</strong></span></div>
+                      <div style={{ display:'flex', alignItems:'center', gap:'10px' }}><span style={{ width:16, height:16, background:'#f59e0b', display:'inline-block', borderRadius:3 }}></span><span style={{ fontSize: '14px' }}>Mola Süresi: <strong>{fmtHM(breakAvg)}</strong></span></div>
+                      <div style={{ display:'flex', alignItems:'center', gap:'10px' }}><span style={{ width:16, height:16, background:'#eab308', display:'inline-block', borderRadius:3 }}></span><span style={{ fontSize: '14px' }}>Makine Duruşu: <strong>{fmtHM(machineDownAvg)}</strong></span></div>
+                      <div style={{ display:'flex', alignItems:'center', gap:'10px' }}><span style={{ width:16, height:16, background:'#64748b', display:'inline-block', borderRadius:3 }}></span><span style={{ fontSize: '14px' }}>Boş Süre (Vardiya): <strong>{fmtHM(idle)}</strong></span></div>
+                      <div style={{ display:'flex', alignItems:'center', gap:'10px' }}><span style={{ width:16, height:16, background:'#2563eb', display:'inline-block', borderRadius:3 }}></span><span style={{ fontSize: '14px' }}>Toplam Çalışma: <strong>{fmtHM(totalAvg)}</strong></span></div>
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+          ) : (
+            <div style={{ marginTop: '16px', padding: '20px', textAlign: 'center', color: '#6c757d' }}>
+              Grafik verileri yok. Lütfen tarih seçip "Grafikleri Güncelle" butonuna basın.
+            </div>
+          )}
+        </div>
+      );
+    }
+  }
+
+  const renderPlanningTab = () => {
+    switch (planningSubTab) {
+      case 'productionOrders': return renderProductionOrdersTab();
+      case 'tailoringStations': return renderTailoringStationsTab();
+      case 'packagingStations': return renderPackagingStationsTab();
+      default: return renderProductionOrdersTab();
+    }
+  };
+
+  const renderActiveTab = () => {
+    switch (activeTab) {
+      case 'employees': return renderEmployeesTab();
+      case 'machines': return renderMachinesTab();
+      case 'management': return renderManagementTab();
+      case 'reports': return renderReportsTab();
+      case 'reportCharts': return renderReportChartsTab();
+      case 'efficiency': return renderEfficiencyTab();
+      case 'planning': return renderPlanningTab();
+      default: return renderEmployeesTab();
+    }
+  };
+
+  if (!isAuthenticated) {
+    return <AdminLogin onLogin={setIsAuthenticated} />;
+  }
+
+  if (loading) {
+    return (
+      <div className="loading">
+        <div className="spinner"></div>
+        <p>Veriler yükleniyor...</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="admin-panel">
+      {/* Vardiya Ekle/Düzenle Modal */}
+      {showShiftBreaksModal && (
+        <div className="modal-overlay" onClick={() => { setShowShiftBreaksModal(false); setEditingShift(null); setNewBreak({ name: '', start: '12:00', end: '13:00' }); }}>
+          <div className="modal-content" style={{ maxWidth: '600px' }} onClick={(e) => e.stopPropagation()}>
+            <h3>{editingShift ? '✏️ Vardiya Düzenle' : '➕ Yeni Vardiya Ekle'}</h3>
+            
+            <div style={{ marginTop: '20px' }}>
+              <div style={{ marginBottom: '15px' }}>
+                <label style={{ display: 'block', marginBottom: '5px', fontWeight: 500 }}>Vardiya Adı</label>
+                <input
+                  type="text"
+                  value={editingShift ? editingShift.name : newShift.name}
+                  onChange={(e) => editingShift ? setEditingShift({...editingShift, name: e.target.value}) : setNewShift({...newShift, name: e.target.value})}
+                  className="form-input"
+                  placeholder="Sabah Vardiyası"
+                  style={{ width: '100%' }}
+                />
+              </div>
+              
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '15px', marginBottom: '15px' }}>
+                <div>
+                  <label style={{ display: 'block', marginBottom: '5px', fontWeight: 500 }}>Başlangıç</label>
+                  <input
+                    type="time"
+                    value={editingShift ? fromApiTimeToHHMM(editingShift.startTime) : newShift.start}
+                    onChange={(e) => editingShift ? setEditingShift({...editingShift, startTime: e.target.value + ':00'}) : setNewShift({...newShift, start: e.target.value})}
+                    className="form-input"
+                    style={{ width: '100%' }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', marginBottom: '5px', fontWeight: 500 }}>Bitiş</label>
+                  <input
+                    type="time"
+                    value={editingShift ? fromApiTimeToHHMM(editingShift.endTime) : newShift.end}
+                    onChange={(e) => editingShift ? setEditingShift({...editingShift, endTime: e.target.value + ':00'}) : setNewShift({...newShift, end: e.target.value})}
+                    className="form-input"
+                    style={{ width: '100%' }}
+                  />
+                </div>
+              </div>
+              
+              <div style={{ marginBottom: '20px' }}>
+                <label style={{ display: 'block', marginBottom: '5px', fontWeight: 500 }}>Açıklama</label>
+                <input
+                  type="text"
+                  value={editingShift ? (editingShift.description || '') : (newShift.description || '')}
+                  onChange={(e) => editingShift ? setEditingShift({...editingShift, description: e.target.value}) : setNewShift({...newShift, description: e.target.value})}
+                  className="form-input"
+                  placeholder="Vardiya açıklaması"
+                  style={{ width: '100%' }}
+                />
+              </div>
+              
+              <div style={{ background: '#f8f9fa', padding: '15px', borderRadius: '8px', marginBottom: '20px' }}>
+                <h4 style={{ marginBottom: '10px' }}>🕐 Mola Saatleri</h4>
+                <p style={{ fontSize: '13px', color: '#666', marginBottom: '10px' }}>
+                  Yemek molası, çay molası vb. Bu süre vardiya süresinden çıkarılır.
+                </p>
+                
+                <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr', gap: '10px' }}>
+                  <div>
+                    <label style={{ display: 'block', marginBottom: '5px', fontSize: '13px' }}>Mola Adı</label>
+                    <input
+                      type="text"
+                      value={newBreak.name}
+                      onChange={(e) => setNewBreak({...newBreak, name: e.target.value})}
+                      className="form-input"
+                      placeholder="Yemek Molası"
+                      style={{ fontSize: '13px' }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', marginBottom: '5px', fontSize: '13px' }}>Başlangıç</label>
+                    <input
+                      type="time"
+                      value={newBreak.start}
+                      onChange={(e) => setNewBreak({...newBreak, start: e.target.value})}
+                      className="form-input"
+                      style={{ fontSize: '13px' }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', marginBottom: '5px', fontSize: '13px' }}>Bitiş</label>
+                    <input
+                      type="time"
+                      value={newBreak.end}
+                      onChange={(e) => setNewBreak({...newBreak, end: e.target.value})}
+                      className="form-input"
+                      style={{ fontSize: '13px' }}
+                    />
+                  </div>
+                </div>
+              </div>
+              
+              <div style={{ display: 'flex', gap: '10px' }}>
+                <button 
+                  className="btn btn-primary" 
+                  onClick={async () => {
+                    if (editingShift) {
+                      // Düzenleme
+                      const body = {
+                        name: editingShift.name,
+                        startTime: editingShift.startTime,
+                        endTime: editingShift.endTime,
+                        description: editingShift.description || '',
+                        breakName: newBreak.name || null,
+                        breakStartTime: newBreak.start ? newBreak.start + ':00' : null,
+                        breakEndTime: newBreak.end ? newBreak.end + ':00' : null,
+                        isActive: editingShift.isActive
+                      };
+                      const res = await fetch(`http://localhost:7001/api/shifts/${editingShift.id}`, {
+                        method: 'PUT',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(body)
+                      });
+                      if (res.ok) {
+                        setSuccess('Vardiya güncellendi');
+                        setShowShiftBreaksModal(false);
+                        setEditingShift(null);
+                        await loadShifts();
+                      } else {
+                        setError('Güncelleme başarısız');
+                      }
+                    } else {
+                      // Yeni ekleme
+                      await createShift();
+                      setShowShiftBreaksModal(false);
+                    }
+                  }}
+                  style={{ flex: 1 }}
+                >
+                  {editingShift ? 'Güncelle' : 'Kaydet'}
+                </button>
+                <button 
+                  className="btn btn-secondary" 
+                  onClick={() => { setShowShiftBreaksModal(false); setEditingShift(null); setNewBreak({ name: '', start: '12:00', end: '13:00' }); }}
+                  style={{ flex: 1 }}
+                >
+                  İptal
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+      
+      <header className="admin-header">
+        <div className="admin-header-content">
+          <h1>⚙️ Admin Paneli</h1>
+          <div className="admin-user-info">
+            <span>👤 {localStorage.getItem('adminUser')}</span>
+            <button className="btn btn-secondary" onClick={handleLogout}>
+              🚪 Çıkış Yap
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <div className="admin-layout">
+        <aside className="admin-sidebar">
+          <nav className="admin-nav">
+            <button 
+              className={`nav-item ${activeTab === 'employees' ? 'active' : ''}`}
+              onClick={() => handleTabClick('employees')}
+            >
+              👥 Çalışan Durumları
+            </button>
+            <button 
+              className={`nav-item ${activeTab === 'machines' ? 'active' : ''}`}
+              onClick={() => handleTabClick('machines')}
+            >
+              🏭 Makine Durumları
+            </button>
+            <button 
+              className={`nav-item ${activeTab === 'management' ? 'active' : ''}`}
+              onClick={() => {
+                setActiveTab('management');
+                setShowManagementSubMenu(prev => !prev);
+                // Diğer menüleri kapat
+                setShowReportSubMenu(false);
+                setShowReportChartSubMenu(false);
+              }}
+            >
+              🛠️ Yönetim {showManagementSubMenu ? '▼' : '▶'}
+            </button>
+            {showManagementSubMenu && (
+              <div className="submenu-nav">
+                <button 
+                  className={`submenu-nav-item ${managementSubTab === 'machine' ? 'active' : ''}`}
+                  onClick={() => { 
+                    setActiveTab('management'); 
+                    setManagementSubTab('machine');
+                    // Makine yönetimi verileri gerekirse yüklenebilir
+                  }}
+                >
+                  🏭 Makine Yönetimi
+                </button>
+                <button 
+                  className={`submenu-nav-item ${managementSubTab === 'employee' ? 'active' : ''}`}
+                  onClick={() => { 
+                    setActiveTab('management'); 
+                    setManagementSubTab('employee');
+                    // Çalışan yönetimi verileri gerekirse yüklenebilir
+                  }}
+                >
+                  👤 Çalışan Yönetimi
+                </button>
+              </div>
+            )}
+            <button 
+              className={`nav-item ${activeTab === 'reports' ? 'active' : ''}`}
+              onClick={() => { 
+                setActiveTab('reports'); 
+                setShowReportSubMenu(prev => !prev);
+                // Diğer menüleri kapat
+                setShowManagementSubMenu(false);
+                setShowReportChartSubMenu(false);
+              }}
+            >
+              📊 Raporlar {showReportSubMenu ? '▼' : '▶'}
+            </button>
+            {/* Rapor Alt Menüleri */}
+            {showReportSubMenu && (
+              <div className="submenu-nav">
+                <button 
+                  className={`submenu-nav-item ${activeReportSubTab === 'daily' ? 'active' : ''}`}
+                  onClick={() => { 
+                    setActiveTab('reports'); 
+                    setActiveReportSubTab('daily');
+                    fetchReports(); // Verileri yükle
+                  }}
+                >
+                  🏭 Makine Verimliliği
+                </button>
+                <button 
+                  className={`submenu-nav-item ${activeReportSubTab === 'performance' ? 'active' : ''}`}
+                  onClick={() => { 
+                    setActiveTab('reports'); 
+                    setActiveReportSubTab('performance');
+                    fetchReports(); // Verileri yükle
+                  }}
+                >
+                  👥 Çalışan Verimliliği
+                </button>
+              </div>
+            )}
+            
+            <button 
+              className={`nav-item ${activeTab === 'reportCharts' ? 'active' : ''}`}
+              onClick={() => { 
+                setActiveTab('reportCharts'); 
+                setShowReportChartSubMenu(prev => !prev);
+                // Diğer menüleri kapat
+                setShowReportSubMenu(false);
+                setShowManagementSubMenu(false);
+              }}
+            >
+              📈 Rapor Grafikler {showReportChartSubMenu ? '▼' : '▶'}
+            </button>
+            {showReportChartSubMenu && (
+              <div className="submenu-nav">
+                <button 
+                  className={`submenu-nav-item ${activeReportChartSubTab === 'machine-charts' ? 'active' : ''}`}
+                  onClick={() => { 
+                    setActiveTab('reportCharts'); 
+                    setActiveReportChartSubTab('machine-charts');
+                    fetchReports(); // Verileri yükle
+                  }}
+                >
+                  🏭 Makine Grafikler
+                </button>
+                <button 
+                  className={`submenu-nav-item ${activeReportChartSubTab === 'employee-charts' ? 'active' : ''}`}
+                  onClick={() => { 
+                    setActiveTab('reportCharts'); 
+                    setActiveReportChartSubTab('employee-charts');
+                    fetchReports(); // Verileri yükle
+                  }}
+                >
+                  👥 Çalışan Grafikler
+                </button>
+                <button 
+                  className={`submenu-nav-item ${activeReportChartSubTab === 'production-charts' ? 'active' : ''}`}
+                  onClick={() => { 
+                    setActiveTab('reportCharts'); 
+                    setActiveReportChartSubTab('production-charts');
+                    fetchReports(); // Verileri yükle
+                  }}
+                >
+                  📋 Üretim Emirleri
+                </button>
+                <button 
+                  className={`submenu-nav-item ${activeReportChartSubTab === 'tailoring-charts' ? 'active' : ''}`}
+                  onClick={() => { 
+                    setActiveTab('reportCharts'); 
+                    setActiveReportChartSubTab('tailoring-charts');
+                    fetchReports();
+                  }}
+                >
+                  ✂️ Terzilik İstasyonları
+                </button>
+                <button 
+                  className={`submenu-nav-item ${activeReportChartSubTab === 'packaging-charts' ? 'active' : ''}`}
+                  onClick={() => { 
+                    setActiveTab('reportCharts'); 
+                    setActiveReportChartSubTab('packaging-charts');
+                    fetchReports();
+                  }}
+                >
+                  📦 Paketleme İstasyonları
+                </button>
+              </div>
+            )}
+            
+            <button 
+              className={`nav-item ${activeTab === 'planning' ? 'active' : ''}`}
+              onClick={() => { 
+                setActiveTab('planning'); 
+                setShowPlanningSubMenu(prev => !prev);
+                // Diğer menüleri kapat
+                setShowReportSubMenu(false);
+                setShowReportChartSubMenu(false);
+                setShowManagementSubMenu(false);
+              }}
+            >
+              📋 Planlama {showPlanningSubMenu ? '▼' : '▶'}
+            </button>
+            {showPlanningSubMenu && (
+              <div className="submenu-nav">
+                <button 
+                  className={`submenu-nav-item ${planningSubTab === 'productionOrders' ? 'active' : ''}`}
+                  onClick={() => { 
+                    setActiveTab('planning'); 
+                    setPlanningSubTab('productionOrders');
+                    loadProductionOrders();
+                  }}
+                >
+                  📋 Üretim Emirleri
+                </button>
+                <button 
+                  className={`submenu-nav-item ${planningSubTab === 'tailoringStations' ? 'active' : ''}`}
+                  onClick={() => { 
+                    setActiveTab('planning'); 
+                    setPlanningSubTab('tailoringStations');
+                    loadTailoringStations();
+                  }}
+                >
+                  ✂️ Terzilik İstasyonları
+                </button>
+                <button 
+                  className={`submenu-nav-item ${planningSubTab === 'packagingStations' ? 'active' : ''}`}
+                  onClick={() => { 
+                    setActiveTab('planning'); 
+                    setPlanningSubTab('packagingStations');
+                    loadPackagingStations();
+                  }}
+                >
+                  📦 Paketleme İstasyonları
+                </button>
+              </div>
+            )}
+            
+          </nav>
+        </aside>
+
+        <main className="admin-main">
+          {error && <div className="alert alert-error">{error}</div>}
+          {success && <div className="alert alert-success">{success}</div>}
+          {renderActiveTab()}
+        </main>
+      </div>
+
+      {/* Terzilik İstasyonu Detay Modal */}
+      {tailoringDetail && (
+        <div className="modal-overlay" onClick={() => setTailoringDetail(null)}>
+          <div className="modal-content order-detail-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h2>🧵 {tailoringDetail.name} - Detay</h2>
+              <button className="close-btn" onClick={() => setTailoringDetail(null)}>×</button>
+            </div>
+            
+            <div className="order-detail-body">
+              <div className="detail-section">
+                <h3>📦 Genel Bilgiler</h3>
+                <div className="detail-grid">
+                  <div className="detail-item">
+                    <span className="detail-label">Ürün:</span>
+                    <span className="detail-value">{tailoringDetail.productName || '-'}</span>
+                  </div>
+                  <div className="detail-item">
+                    <span className="detail-label">Durum:</span>
+                    <span className={`status-badge ${tailoringDetail.isActive ? 'status-inprogress' : 'status-completed'}`}>
+                      {tailoringDetail.isActive ? '⚙️ Aktif' : '✅ Tamamlandı'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="detail-section">
+                <h3>🎯 Planlanan vs Gerçekleşen</h3>
+                <div className="metrics-grid">
+                  <div className="metric-card">
+                    <div className="metric-label">Planlanan Miktar</div>
+                    <div className="metric-value">{tailoringDetail.plannedQuantity || 0} adet</div>
+                  </div>
+                  <div className="metric-card">
+                    <div className="metric-label">Gerçekleşen</div>
+                    <div className="metric-value">{tailoringDetail.currentQuantity || 0} adet</div>
+                  </div>
+                  <div className="metric-card">
+                    <div className="metric-label">İlerleme</div>
+                    <div className="metric-value">
+                      {tailoringDetail.plannedQuantity > 0 
+                        ? ((tailoringDetail.currentQuantity || 0) / tailoringDetail.plannedQuantity * 100).toFixed(1) 
+                        : 0}%
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="detail-section">
+                <h3>📅 Zaman Bilgileri</h3>
+                <div className="metrics-grid" style={{ marginTop: '1rem' }}>
+                  <div className="metric-card">
+                    <div className="metric-label">İş Günü Sayısı</div>
+                    <div className="metric-value">
+                      {Math.ceil((new Date(tailoringDetail.endDate).getTime() - new Date(tailoringDetail.startDate).getTime()) / (1000 * 60 * 60 * 24)) + 1} gün
+                    </div>
+                  </div>
+                  <div className="metric-card">
+                    <div className="metric-label">Günlük Hedef</div>
+                    <div className="metric-value">{tailoringDetail.dailyTargetQuantity} adet/gün</div>
+                  </div>
+                  <div className="metric-card">
+                    <div className="metric-label">Personel Kullanımı</div>
+                    <div className="metric-value">
+                      {tailoringDetail.currentEmployees || 0} / {tailoringDetail.plannedEmployeeCount} kişi
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Paketleme İstasyonu Detay Modal */}
+      {packagingDetail && (
+        <div className="modal-overlay" onClick={() => setPackagingDetail(null)}>
+          <div className="modal-content order-detail-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h2>📦 {packagingDetail.name} - Detay</h2>
+              <button className="close-btn" onClick={() => setPackagingDetail(null)}>×</button>
+            </div>
+            
+            <div className="order-detail-body">
+              <div className="detail-section">
+                <h3>📦 Genel Bilgiler</h3>
+                <div className="detail-grid">
+                  <div className="detail-item">
+                    <span className="detail-label">Ürün:</span>
+                    <span className="detail-value">{packagingDetail.productName}</span>
+                  </div>
+                  <div className="detail-item">
+                    <span className="detail-label">Paketleme Türü:</span>
+                    <span className="detail-value">{packagingDetail.availablePackagingTypes || '-'}</span>
+                  </div>
+                  <div className="detail-item">
+                    <span className="detail-label">Durum:</span>
+                    <span className={`status-badge ${packagingDetail.isActive ? 'status-inprogress' : 'status-completed'}`}>
+                      {packagingDetail.isActive ? '⚙️ Aktif' : '✅ Tamamlandı'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="detail-section">
+                <h3>🎯 Planlanan vs Gerçekleşen</h3>
+                <div className="metrics-grid">
+                  <div className="metric-card">
+                    <div className="metric-label">Planlanan Miktar</div>
+                    <div className="metric-value">{packagingDetail.plannedQuantity || 0} adet</div>
+                  </div>
+                  <div className="metric-card">
+                    <div className="metric-label">Gerçekleşen</div>
+                    <div className="metric-value">{packagingDetail.currentQuantity || 0} adet</div>
+                  </div>
+                  <div className="metric-card">
+                    <div className="metric-label">İlerleme</div>
+                    <div className="metric-value">
+                      {packagingDetail.plannedQuantity > 0 
+                        ? ((packagingDetail.currentQuantity || 0) / packagingDetail.plannedQuantity * 100).toFixed(1) 
+                        : 0}%
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="detail-section">
+                <h3>📅 Zaman Bilgileri</h3>
+                <div className="metrics-grid" style={{ marginTop: '1rem' }}>
+                  <div className="metric-card">
+                    <div className="metric-label">İş Günü Sayısı</div>
+                    <div className="metric-value">
+                      {Math.ceil((new Date(packagingDetail.endDate).getTime() - new Date(packagingDetail.startDate).getTime()) / (1000 * 60 * 60 * 24)) + 1} gün
+                    </div>
+                  </div>
+                  <div className="metric-card">
+                    <div className="metric-label">Günlük Hedef</div>
+                    <div className="metric-value">{packagingDetail.dailyTargetQuantity || '-'} adet/gün</div>
+                  </div>
+                  <div className="metric-card">
+                    <div className="metric-label">Personel Kullanımı</div>
+                    <div className="metric-value">
+                      {packagingDetail.currentEmployees || 0} / {packagingDetail.plannedEmployeeCount} kişi
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+    </div>
+  );
+};
+
+// Üretim Emri Form Komponenti
+const ProductionOrderForm: React.FC<{
+  order: ProductionOrder | null;
+  machines: Machine[];
+  onSave: (data: any) => void;
+  onCancel: () => void;
+}> = ({ order, machines, onSave, onCancel }) => {
+  const [formData, setFormData] = useState({
+    orderCode: order?.orderCode || '',
+    productName: order?.productName || '',
+    machineId: order?.machineId || (machines[0]?.id || 0),
+    plannedQuantity: order?.plannedQuantity || 0,
+    plannedEmployeeCount: order?.plannedEmployeeCount || 1,
+    startDate: order?.startDate?.split('T')[0] || new Date().toISOString().split('T')[0],
+    endDate: order?.endDate?.split('T')[0] || new Date().toISOString().split('T')[0],
+    notes: order?.notes || '',
+    createdBy: 'Admin'
+  });
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    onSave(formData);
+  };
+
+  return (
+    <div className="modal-overlay" onClick={onCancel}>
+      <div className="modal-content" onClick={(e) => e.stopPropagation()}>
+        <h3>{order ? 'Üretim Emrini Düzenle' : 'Yeni Üretim Emri'}</h3>
+        <form onSubmit={handleSubmit}>
+          <div className="form-group">
+            <label>Emir Kodu *</label>
+            <input
+              type="text"
+              className="form-input"
+              value={formData.orderCode}
+              onChange={(e) => setFormData({ ...formData, orderCode: e.target.value })}
+              placeholder="ÜE-2025-001"
+              required
+            />
+          </div>
+
+          <div className="form-group">
+            <label>Ürün/Müşteri Adı *</label>
+            <input
+              type="text"
+              className="form-input"
+              value={formData.productName}
+              onChange={(e) => setFormData({ ...formData, productName: e.target.value })}
+              placeholder="ABC Müşteri - Ürün A"
+              required
+            />
+          </div>
+
+          <div className="form-group">
+            <label>Makine *</label>
+            <select
+              className="form-select"
+              value={formData.machineId}
+              onChange={(e) => setFormData({ ...formData, machineId: parseInt(e.target.value) })}
+              required
+            >
+              {machines.map(m => (
+                <option key={m.id} value={m.id}>{m.name}</option>
+              ))}
+            </select>
+          </div>
+
+          <div className="form-group">
+            <label>Planlanan Miktar (adet) *</label>
+            <input
+              type="number"
+              className="form-input"
+              value={formData.plannedQuantity}
+              onChange={(e) => setFormData({ ...formData, plannedQuantity: parseInt(e.target.value) })}
+              onWheel={(e) => {
+                e.preventDefault();
+                e.currentTarget.blur();
+              }}
+              min="1"
+              required
+            />
+          </div>
+
+          <div className="form-group">
+            <label>Planlanan Çalışan Sayısı *</label>
+            <input
+              type="number"
+              className="form-input"
+              value={formData.plannedEmployeeCount}
+              onChange={(e) => setFormData({ ...formData, plannedEmployeeCount: parseInt(e.target.value) })}
+              onWheel={(e) => {
+                e.preventDefault();
+                e.currentTarget.blur();
+              }}
+              min="1"
+              required
+            />
+          </div>
+
+          <div className="form-row">
+            <div className="form-group">
+              <label>Başlangıç Tarihi *</label>
+              <input
+                type="date"
+                className="form-input"
+                value={formData.startDate}
+                onChange={(e) => setFormData({ ...formData, startDate: e.target.value })}
+                required
+              />
+            </div>
+
+            <div className="form-group">
+              <label>Bitiş Tarihi *</label>
+              <input
+                type="date"
+                className="form-input"
+                value={formData.endDate}
+                onChange={(e) => setFormData({ ...formData, endDate: e.target.value })}
+                required
+              />
+            </div>
+          </div>
+
+          {/* Günlük hedef hesaplama */}
+          {formData.startDate && formData.endDate && formData.plannedQuantity && (
+            <div className="form-group" style={{ background: '#f8f9fa', padding: '10px', borderRadius: '5px', marginTop: '10px' }}>
+              <label style={{ fontWeight: 'bold', color: '#495057' }}>📊 Hesaplanan Hedefler:</label>
+              <div style={{ marginTop: '5px' }}>
+                <div>📅 İş Günü: <strong>{Math.max(1, (new Date(formData.endDate).getTime() - new Date(formData.startDate).getTime()) / (1000 * 60 * 60 * 24) + 1)} gün</strong></div>
+                <div>🎯 Günlük Hedef: <strong>{Math.round(formData.plannedQuantity / Math.max(1, Math.ceil((new Date(formData.endDate).getTime() - new Date(formData.startDate).getTime()) / (1000 * 60 * 60 * 24)) + 1))} adet/gün</strong></div>
+                <div>👥 Planlanan Çalışan: <strong>{formData.plannedEmployeeCount} kişi</strong></div>
+              </div>
+            </div>
+          )}
+
+          <div className="form-group">
+            <label>Notlar</label>
+            <textarea
+              className="form-textarea"
+              value={formData.notes}
+              onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
+              placeholder="Özel notlar, müşteri talepleri vb."
+              rows={3}
+            />
+          </div>
+
+          <div className="form-actions">
+            <button type="button" className="btn-secondary" onClick={onCancel}>
+              İptal
+            </button>
+            <button type="submit" className="btn-primary">
+              {order ? 'Güncelle' : 'Oluştur'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
+
+// Terzilik İstasyonu Form Komponenti
+const TailoringStationForm: React.FC<{
+  station: TailoringStation | null;
+  onSave: (data: any) => void;
+  onCancel: () => void;
+}> = ({ station, onSave, onCancel }) => {
+  const [formData, setFormData] = useState({
+    name: station?.name || '',
+    productName: station?.productName || '',
+    plannedEmployeeCount: station?.plannedEmployeeCount || 3,
+    plannedQuantity: station?.plannedQuantity || 100,
+    startDate: station?.startDate ? new Date(station.startDate).toISOString().split('T')[0] : new Date().toISOString().split('T')[0],
+    endDate: station?.endDate ? new Date(station.endDate).toISOString().split('T')[0] : new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString().split('T')[0] // 5 gün sonra
+  });
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    onSave(formData);
+  };
+
+  return (
+    <div className="modal-overlay">
+      <div className="modal-content" style={{ maxWidth: '500px' }}>
+        <div className="modal-header">
+          <h3>{station ? 'Terzilik İstasyonu Düzenle' : 'Yeni Terzilik İstasyonu'}</h3>
+          <button className="close-btn" onClick={onCancel}>×</button>
+        </div>
+
+        <form onSubmit={handleSubmit}>
+          <div className="form-group">
+            <label>İstasyon Adı *</label>
+            <input
+              className="form-input"
+              type="text"
+              value={formData.name}
+              onChange={(e) => setFormData({...formData, name: e.target.value})}
+              required
+            />
+          </div>
+
+          <div className="form-group">
+            <label>Ürün (İsteğe Bağlı)</label>
+            <select
+              className="form-select"
+              value={formData.productName}
+              onChange={(e) => setFormData({...formData, productName: e.target.value})}
+            >
+              <option value="">Tümü</option>
+              <option value="Nevresim">Nevresim</option>
+              <option value="Yorgan">Yorgan</option>
+              <option value="Yastık">Yastık</option>
+              <option value="Alez">Alez</option>
+            </select>
+          </div>
+
+          <div className="form-group">
+            <label>Planlanan İşçi Sayısı *</label>
+            <input
+              className="form-input"
+              type="number"
+              min="1"
+              value={formData.plannedEmployeeCount}
+              onChange={(e) => setFormData({...formData, plannedEmployeeCount: parseInt(e.target.value)})}
+              onWheel={(e) => {
+                e.preventDefault();
+                e.currentTarget.blur(); // Focus'u kaldır
+              }}
+              required
+            />
+          </div>
+
+          <div className="form-group">
+            <label>Hedef Miktar (Adet) *</label>
+            <input
+              className="form-input"
+              type="number"
+              min="1"
+              value={formData.plannedQuantity}
+              onChange={(e) => setFormData({...formData, plannedQuantity: parseInt(e.target.value)})}
+              onWheel={(e) => {
+                e.preventDefault();
+                e.currentTarget.blur(); // Focus'u kaldır
+              }}
+              required
+            />
+          </div>
+
+          <div className="form-row">
+            <div className="form-group">
+              <label>Başlangıç Tarihi *</label>
+              <input
+                className="form-input"
+                type="date"
+                value={formData.startDate}
+                onChange={(e) => setFormData({...formData, startDate: e.target.value})}
+                required
+              />
+            </div>
+
+            <div className="form-group">
+              <label>Bitiş Tarihi *</label>
+              <input
+                className="form-input"
+                type="date"
+                value={formData.endDate}
+                onChange={(e) => setFormData({...formData, endDate: e.target.value})}
+                required
+              />
+            </div>
+          </div>
+
+          {/* Günlük hedef hesaplama */}
+          {formData.startDate && formData.endDate && formData.plannedQuantity && (
+            <div className="form-group" style={{ background: '#f8f9fa', padding: '10px', borderRadius: '5px', marginTop: '10px' }}>
+              <label style={{ fontWeight: 'bold', color: '#495057' }}>📊 Hesaplanan Hedefler:</label>
+              <div style={{ marginTop: '5px' }}>
+                <div>📅 İş Günü: <strong>{Math.max(1, (new Date(formData.endDate).getTime() - new Date(formData.startDate).getTime()) / (1000 * 60 * 60 * 24) + 1)} gün</strong></div>
+                <div>🎯 Günlük Hedef: <strong>{Math.round(formData.plannedQuantity / Math.max(1, Math.ceil((new Date(formData.endDate).getTime() - new Date(formData.startDate).getTime()) / (1000 * 60 * 60 * 24)) + 1))} adet/gün</strong></div>
+              </div>
+            </div>
+          )}
+
+          <div className="form-actions">
+            <button type="submit" className="btn-primary">Kaydet</button>
+            <button type="button" className="btn-secondary" onClick={onCancel}>İptal</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
+
+// Paketleme İstasyonu Form Komponenti
+const PackagingStationForm: React.FC<{
+  station: PackagingStation | null;
+  onSave: (data: any) => void;
+  onCancel: () => void;
+}> = ({ station, onSave, onCancel }) => {
+  const [formData, setFormData] = useState({
+    name: station?.name || '',
+    productName: station?.productName || '',
+    plannedEmployeeCount: station?.plannedEmployeeCount || 5,
+    plannedQuantity: station?.plannedQuantity || 200,
+    availablePackagingTypes: station?.availablePackagingTypes || 'Kolili,Kutulu,Çantalı',
+    startDate: station?.startDate ? station.startDate.split('T')[0] : new Date().toISOString().split('T')[0],
+    endDate: station?.endDate ? station.endDate.split('T')[0] : new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]
+  });
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    onSave(formData);
+  };
+
+  return (
+    <div className="modal-overlay">
+      <div className="modal-content" style={{ maxWidth: '500px' }}>
+        <div className="modal-header">
+          <h3>{station ? 'Paketleme İstasyonu Düzenle' : 'Yeni Paketleme İstasyonu'}</h3>
+          <button className="close-btn" onClick={onCancel}>×</button>
+        </div>
+
+        <form onSubmit={handleSubmit}>
+          <div className="form-group">
+            <label>İstasyon Adı *</label>
+            <input
+              className="form-input"
+              type="text"
+              value={formData.name}
+              onChange={(e) => setFormData({...formData, name: e.target.value})}
+              required
+            />
+          </div>
+
+          <div className="form-group">
+            <label>Ürün (İsteğe Bağlı)</label>
+            <select
+              className="form-select"
+              value={formData.productName}
+              onChange={(e) => setFormData({...formData, productName: e.target.value})}
+            >
+              <option value="">Tümü</option>
+              <option value="Yastık">Yastık</option>
+              <option value="Nevresim">Nevresim</option>
+              <option value="Yorgan">Yorgan</option>
+              <option value="Alez">Alez</option>
+            </select>
+            <small style={{color: '#666', display: 'block', marginTop: '5px'}}>
+              Yastık seçildiğinde işçi paketleme türü seçecek (Kolili/Çantalı/Kutulu)
+            </small>
+          </div>
+
+          <div className="form-group">
+            <label>Planlanan İşçi Sayısı *</label>
+            <input
+              className="form-input"
+              type="number"
+              min="1"
+              value={formData.plannedEmployeeCount}
+              onChange={(e) => setFormData({...formData, plannedEmployeeCount: parseInt(e.target.value)})}
+              onWheel={(e) => {
+                e.preventDefault();
+                e.currentTarget.blur();
+              }}
+              required
+            />
+          </div>
+
+          <div className="form-group">
+            <label>Hedef Paketleme (Adet) *</label>
+            <input
+              className="form-input"
+              type="number"
+              min="1"
+              value={formData.plannedQuantity}
+              onChange={(e) => setFormData({...formData, plannedQuantity: parseInt(e.target.value)})}
+              onWheel={(e) => {
+                e.preventDefault();
+                e.currentTarget.blur();
+              }}
+              required
+            />
+          </div>
+
+          {formData.productName === 'Yastık' && (
+            <div className="form-group">
+              <label>Paketleme Türü *</label>
+              <select
+                className="form-select"
+                value={formData.availablePackagingTypes}
+                onChange={(e) => setFormData({...formData, availablePackagingTypes: e.target.value})}
+                required
+              >
+                <option value="">-- Seçiniz --</option>
+                <option value="Kolili">Kolili</option>
+                <option value="Kutulu">Kutulu</option>
+                <option value="Çantalı">Çantalı</option>
+              </select>
+            </div>
+          )}
+
+          <div className="form-row">
+            <div className="form-group">
+              <label>Başlangıç Tarihi *</label>
+              <input
+                className="form-input"
+                type="date"
+                value={formData.startDate}
+                onChange={(e) => setFormData({...formData, startDate: e.target.value})}
+                required
+              />
+            </div>
+
+            <div className="form-group">
+              <label>Bitiş Tarihi *</label>
+              <input
+                className="form-input"
+                type="date"
+                value={formData.endDate}
+                onChange={(e) => setFormData({...formData, endDate: e.target.value})}
+                required
+              />
+            </div>
+          </div>
+
+          {/* Günlük hedef hesaplama */}
+          {formData.startDate && formData.endDate && formData.plannedQuantity && (
+            <div className="form-group" style={{ background: '#f8f9fa', padding: '10px', borderRadius: '5px', marginTop: '10px' }}>
+              <label style={{ fontWeight: 'bold', color: '#495057' }}>📊 Hesaplanan Hedefler:</label>
+              <div style={{ marginTop: '5px' }}>
+                <div>📅 İş Günü: <strong>{Math.max(1, (new Date(formData.endDate).getTime() - new Date(formData.startDate).getTime()) / (1000 * 60 * 60 * 24) + 1)} gün</strong></div>
+                <div>🎯 Günlük Hedef: <strong>{Math.round(formData.plannedQuantity / Math.max(1, Math.ceil((new Date(formData.endDate).getTime() - new Date(formData.startDate).getTime()) / (1000 * 60 * 60 * 24)) + 1))} adet/gün</strong></div>
+              </div>
+            </div>
+          )}
+
+          <div className="form-actions">
+            <button type="submit" className="btn-primary">Kaydet</button>
+            <button type="button" className="btn-secondary" onClick={onCancel}>İptal</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
+
+// Makine Form Komponenti
+const MachineForm: React.FC<{
+  machine: Machine | null;
+  onSave: (data: any) => void;
+  onCancel: () => void;
+}> = ({ machine, onSave, onCancel }) => {
+  const [formData, setFormData] = useState({
+    name: machine?.name || '',
+    code: machine?.code || '',
+    model: (machine as any)?.model || 'Siemens S7-1500',
+    description: (machine as any)?.description || '',
+    plcIpAddress: (machine as any)?.plcIpAddress || '10.16.3.81',
+    plcRack: (machine as any)?.plcRack || 0,
+    plcSlot: (machine as any)?.plcSlot || 1,
+    plcRunBitAddress: (machine as any)?.plcRunBitAddress || 'DB1.DBX0.0',
+    isActive: true
+  });
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    onSave(formData);
+  };
+
+  return (
+    <div className="modal-overlay">
+      <div className="modal-content" style={{ maxWidth: '600px' }}>
+        <div className="modal-header">
+          <h3>{machine ? 'Makine Düzenle' : 'Yeni Makine Ekle'}</h3>
+          <button className="close-btn" onClick={onCancel}>×</button>
+        </div>
+
+        <form onSubmit={handleSubmit}>
+          <div className="form-row">
+            <div className="form-group">
+              <label>Makine Adı *</label>
+              <input
+                className="form-input"
+                type="text"
+                value={formData.name}
+                onChange={(e) => setFormData({...formData, name: e.target.value})}
+                required
+              />
+            </div>
+
+            <div className="form-group">
+              <label>Makine Kodu *</label>
+              <input
+                className="form-input"
+                type="text"
+                value={formData.code}
+                onChange={(e) => setFormData({...formData, code: e.target.value})}
+                required
+              />
+            </div>
+          </div>
+
+          <div className="form-group">
+            <label>Model</label>
+            <input
+              className="form-input"
+              type="text"
+              value={formData.model}
+              onChange={(e) => setFormData({...formData, model: e.target.value})}
+            />
+          </div>
+
+          <div className="form-group">
+            <label>Açıklama</label>
+            <textarea
+              className="form-textarea"
+              value={formData.description}
+              onChange={(e) => setFormData({...formData, description: e.target.value})}
+              rows={2}
+            />
+          </div>
+
+          <div className="form-row">
+            <div className="form-group">
+              <label>PLC IP Adresi *</label>
+              <input
+                className="form-input"
+                type="text"
+                value={formData.plcIpAddress}
+                onChange={(e) => setFormData({...formData, plcIpAddress: e.target.value})}
+                placeholder="10.16.3.81"
+                required
+              />
+            </div>
+
+            <div className="form-group">
+              <label>PLC Run Bit *</label>
+              <input
+                className="form-input"
+                type="text"
+                value={formData.plcRunBitAddress}
+                onChange={(e) => setFormData({...formData, plcRunBitAddress: e.target.value})}
+                placeholder="DB1.DBX0.0"
+                required
+              />
+            </div>
+          </div>
+
+          <div className="form-row">
+            <div className="form-group">
+              <label>PLC Rack</label>
+              <input
+                className="form-input"
+                type="number"
+                value={formData.plcRack}
+                onChange={(e) => setFormData({...formData, plcRack: parseInt(e.target.value)})}
+              />
+            </div>
+
+            <div className="form-group">
+              <label>PLC Slot</label>
+              <input
+                className="form-input"
+                type="number"
+                value={formData.plcSlot}
+                onChange={(e) => setFormData({...formData, plcSlot: parseInt(e.target.value)})}
+              />
+            </div>
+          </div>
+
+          <div className="form-actions">
+            <button type="submit" className="btn-primary">Kaydet</button>
+            <button type="button" className="btn-secondary" onClick={onCancel}>İptal</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
+
+// Terzilik ve Paketleme Detay Modalları (AdminPanel component'inin dışında ama aynı dosyada)
+// NOT: Bu modallar AdminPanel return'ünün içine taşınmalı ama şimdilik buraya ekliyoruz
+
+export default AdminPanel;

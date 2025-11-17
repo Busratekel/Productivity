@@ -1,0 +1,184 @@
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using ProductivityAPI.Data;
+using ProductivityAPI.Models;
+
+namespace ProductivityAPI.Controllers
+{
+    [ApiController]
+    [Route("api/[controller]")]
+    public class ShiftsController : ControllerBase
+    {
+        private readonly ProductivityDbContext _context;
+
+        public ShiftsController(ProductivityDbContext context)
+        {
+            _context = context;
+        }
+
+        // GET: api/shifts
+        [HttpGet]
+        public async Task<ActionResult<IEnumerable<Shift>>> GetShifts()
+        {
+            // Yönetim ekranında tüm vardiyalar görünmeli
+            return await _context.Shifts
+                .OrderBy(s => s.StartTime)
+                .ThenBy(s => s.Name)
+                .ToListAsync();
+        }
+
+        // GET: api/shifts/5
+        [HttpGet("{id}")]
+        public async Task<ActionResult<Shift>> GetShift(int id)
+        {
+            var shift = await _context.Shifts.FindAsync(id);
+
+            if (shift == null)
+            {
+                return NotFound();
+            }
+
+            return shift;
+        }
+
+        // POST: api/shifts
+        [HttpPost]
+        public async Task<ActionResult<Shift>> PostShift(CreateShiftRequest request)
+        {
+            // Saat kontrolü - başlangıç saati bitiş saatinden önce olmalı
+            if (request.StartTime >= request.EndTime)
+            {
+                return BadRequest("Başlangıç saati bitiş saatinden önce olmalıdır.");
+            }
+
+            var shift = new Shift
+            {
+                Name = request.Name,
+                StartTime = request.StartTime,
+                EndTime = request.EndTime,
+                Description = request.Description,
+                IsActive = true
+            };
+
+            _context.Shifts.Add(shift);
+            await _context.SaveChangesAsync();
+
+            return CreatedAtAction("GetShift", new { id = shift.Id }, shift);
+        }
+
+        // PUT: api/shifts/5
+        [HttpPut("{id}")]
+        public async Task<IActionResult> PutShift(int id, UpdateShiftRequest request)
+        {
+            var shift = await _context.Shifts.FindAsync(id);
+            if (shift == null)
+            {
+                return NotFound();
+            }
+
+            // Saat kontrolü (her iki alan da gönderildiyse)
+            if (request.StartTime.HasValue && request.EndTime.HasValue)
+            {
+                if (request.StartTime.Value >= request.EndTime.Value)
+                {
+                    return BadRequest("Başlangıç saati bitiş saatinden önce olmalıdır.");
+                }
+            }
+
+            // Alanları sadece gönderildiyse güncelle
+            if (!string.IsNullOrWhiteSpace(request.Name))
+            {
+                shift.Name = request.Name;
+            }
+            if (request.StartTime.HasValue)
+            {
+                shift.StartTime = request.StartTime.Value;
+            }
+            if (request.EndTime.HasValue)
+            {
+                shift.EndTime = request.EndTime.Value;
+            }
+            if (request.Description != null)
+            {
+                shift.Description = request.Description;
+            }
+
+            // Aktiflik değişikliği: true yapılırsa diğerlerini pasif yap
+            if (request.IsActive.HasValue)
+            {
+                var newActive = request.IsActive.Value;
+                if (newActive && !shift.IsActive)
+                {
+                    // Diğer aktifleri pasife çek
+                    var others = await _context.Shifts.Where(s => s.IsActive && s.Id != id).ToListAsync();
+                    foreach (var o in others) o.IsActive = false;
+                    shift.IsActive = true;
+                }
+                else if (!newActive && shift.IsActive)
+                {
+                    shift.IsActive = false;
+                }
+            }
+
+            _context.Entry(shift).State = EntityState.Modified;
+
+            try
+            {
+                await _context.SaveChangesAsync();
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                if (!ShiftExists(id))
+                {
+                    return NotFound();
+                }
+                else
+                {
+                    throw;
+                }
+            }
+
+            return NoContent();
+        }
+
+        // DELETE: api/shifts/5
+        [HttpDelete("{id}")]
+        public async Task<IActionResult> DeleteShift(int id)
+        {
+            var shift = await _context.Shifts.FindAsync(id);
+            if (shift == null)
+            {
+                return NotFound();
+            }
+
+            // Hard delete: Veritabanından tamamen sil (CASCADE ile atamaları da siler)
+            _context.Shifts.Remove(shift);
+            await _context.SaveChangesAsync();
+
+            return NoContent();
+        }
+
+        private bool ShiftExists(int id)
+        {
+            return _context.Shifts.Any(e => e.Id == id);
+        }
+    }
+
+    public class CreateShiftRequest
+    {
+        public string Name { get; set; } = string.Empty;
+        public TimeOnly StartTime { get; set; }
+        public TimeOnly EndTime { get; set; }
+        public string? Description { get; set; }
+        public bool IsActive { get; set; } = true;
+    }
+
+    public class UpdateShiftRequest
+    {
+        public string? Name { get; set; }
+        public TimeOnly? StartTime { get; set; }
+        public TimeOnly? EndTime { get; set; }
+        public string? Description { get; set; }
+        public bool? IsActive { get; set; }
+    }
+}
