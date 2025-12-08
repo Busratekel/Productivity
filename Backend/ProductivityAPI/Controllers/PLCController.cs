@@ -1,6 +1,8 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Configuration;
 using ProductivityAPI.Services;
+using S7.Net;
 
 namespace ProductivityAPI.Controllers
 {
@@ -10,11 +12,13 @@ namespace ProductivityAPI.Controllers
     {
         private readonly IPLCService _plcService;
         private readonly ILogger<PLCController> _logger;
+        private readonly IConfiguration _configuration;
 
-        public PLCController(IPLCService plcService, ILogger<PLCController> logger)
+        public PLCController(IPLCService plcService, ILogger<PLCController> logger, IConfiguration configuration)
         {
             _plcService = plcService;
             _logger = logger;
+            _configuration = configuration;
         }
 
         [HttpGet("status")]
@@ -77,6 +81,79 @@ namespace ProductivityAPI.Controllers
             var result = await _plcService.UnlockMachineAsync(machineId);
             return result ? Ok(new { Message = $"Makine {machineId} kilidi açıldı" })
                           : BadRequest(new { Error = $"Makine {machineId} kilidi açılamadı" });
+        }
+
+        [HttpPost("test-connection")]
+        public async Task<IActionResult> TestConnection([FromQuery] string? ipAddress = null, [FromQuery] short? rack = null, [FromQuery] short? slot = null)
+        {
+            try
+            {
+                var ip = ipAddress ?? _configuration["PLC:DefaultIpAddress"] ?? "10.16.3.81";
+                var r = rack ?? short.Parse(_configuration["PLC:DefaultRack"] ?? "0");
+                var s = slot ?? short.Parse(_configuration["PLC:DefaultSlot"] ?? "1");
+                var mockEnabled = bool.TryParse(_configuration["PLC:MockEnabled"], out var mock) ? mock : true;
+
+                if (mockEnabled)
+                {
+                    return Ok(new 
+                    { 
+                        Success = true, 
+                        Message = "Mock modda çalışıyor - gerçek PLC bağlantısı test edilemez",
+                        IP = ip,
+                        Rack = r,
+                        Slot = s,
+                        MockEnabled = true
+                    });
+                }
+
+                _logger.LogInformation($"PLC bağlantısı test ediliyor: {ip}:{r}:{s}");
+
+                // PLC bağlantısını test et
+                Plc? plc = null;
+                try
+                {
+                    plc = new Plc(CpuType.S71200, ip, r, s);
+                    plc.Open();
+                    
+                    var isConnected = plc.IsConnected;
+                    plc.Close();
+
+                    return Ok(new 
+                    { 
+                        Success = isConnected, 
+                        Message = isConnected ? "PLC bağlantısı başarılı!" : "PLC bağlantısı başarısız",
+                        IP = ip,
+                        Rack = r,
+                        Slot = s,
+                        IsConnected = isConnected,
+                        MockEnabled = false
+                    });
+                }
+                catch (Exception ex)
+                {
+                    if (plc != null)
+                    {
+                        try { plc.Close(); } catch { }
+                    }
+
+                    _logger.LogError(ex, $"PLC bağlantı hatası: {ip}");
+                    return BadRequest(new 
+                    { 
+                        Success = false, 
+                        Message = $"PLC bağlantısı başarısız: {ex.Message}",
+                        IP = ip,
+                        Rack = r,
+                        Slot = s,
+                        Error = ex.Message,
+                        MockEnabled = false
+                    });
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "PLC test bağlantısı hatası");
+                return StatusCode(500, new { Success = false, Message = $"Hata: {ex.Message}", Error = ex.ToString() });
+            }
         }
     }
 }

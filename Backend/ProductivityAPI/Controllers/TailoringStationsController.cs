@@ -26,13 +26,16 @@ public class TailoringStationsController : ControllerBase
     {
         var query = _context.TailoringStations.AsQueryable();
         
-        // Tarih filtresi
-        if (startDate.HasValue)
+        // Tarih filtresi: Rapor aralığı ile kesişen istasyonları al (StartDate <= endDate && EndDate >= startDate)
+        if (startDate.HasValue && endDate.HasValue)
         {
-            query = query.Where(ts => ts.StartDate >= startDate.Value || ts.EndDate >= startDate.Value);
+            query = query.Where(ts => ts.StartDate <= endDate.Value && ts.EndDate >= startDate.Value);
         }
-
-        if (endDate.HasValue)
+        else if (startDate.HasValue)
+        {
+            query = query.Where(ts => ts.EndDate >= startDate.Value);
+        }
+        else if (endDate.HasValue)
         {
             query = query.Where(ts => ts.StartDate <= endDate.Value);
         }

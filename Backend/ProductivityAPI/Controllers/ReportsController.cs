@@ -28,6 +28,16 @@ namespace ProductivityAPI.Controllers
 
             var machines = await _context.Machines.AsNoTracking().ToListAsync();
 
+            var productionOrders = await _context.ProductionOrders
+                .AsNoTracking()
+                .Where(po => (po.Status == "InProgress" || po.Status == "Completed") &&
+                             po.StartDate <= end && po.EndDate >= start)
+                .ToListAsync();
+
+            var plannedQuantityByOrderId = productionOrders
+                .GroupBy(po => po.Id)
+                .ToDictionary(g => g.Key, g => g.Sum(po => po.PlannedQuantity));
+
             // İlgili aralıktaki oturumlar ve olaylar
             var sessions = await _context.WorkSessions
                 .AsNoTracking()
@@ -40,17 +50,27 @@ namespace ProductivityAPI.Controllers
                 .ToListAsync();
 
             // Aktif vardiya penceresi
-            var activeShift = await _context.Shifts.AsNoTracking().FirstOrDefaultAsync(s => s.IsActive);
+            var activeShift = await _context.Shifts
+                .AsNoTracking()
+                .Include(s => s.ShiftBreaks)
+                .FirstOrDefaultAsync(s => s.IsActive);
             TimeOnly? shiftStart = activeShift?.StartTime;
             TimeOnly? shiftEnd = activeShift?.EndTime;
             double dailyShiftHours = 0;
             
-            // Vardiya molası (Shifts tablosunda BreakStartTime/BreakEndTime)
+            // Vardiya molaları (ShiftBreaks tablosundan)
             double totalBreakHours = 0;
-            if (activeShift != null && activeShift.BreakStartTime.HasValue && activeShift.BreakEndTime.HasValue)
+            if (activeShift != null && activeShift.ShiftBreaks != null && activeShift.ShiftBreaks.Any())
             {
-                var duration = (activeShift.BreakEndTime.Value.ToTimeSpan() - activeShift.BreakStartTime.Value.ToTimeSpan()).TotalHours;
-                totalBreakHours = duration > 0 ? duration : duration + 24; // Gece molası için
+                foreach (var shiftBreak in activeShift.ShiftBreaks.Where(sb => sb.IsActive))
+                {
+                    var breakDuration = (shiftBreak.EndTime.ToTimeSpan() - shiftBreak.StartTime.ToTimeSpan()).TotalHours;
+                    if (breakDuration <= 0)
+                    {
+                        breakDuration += 24; // Gece molası için
+                    }
+                    totalBreakHours += breakDuration;
+                }
             }
 
             // Vardiya gün sayısı ve vardiya saatleri toplamı (rapor aralığı içinde)
@@ -58,8 +78,12 @@ namespace ProductivityAPI.Controllers
             double totalShiftHoursInRange = 0;
             if (shiftStart.HasValue && shiftEnd.HasValue)
             {
-                // Günlük vardiya süresi (gece vardiyası için düzeltme)
-                dailyShiftHours = (shiftEnd.Value.ToTimeSpan() - shiftStart.Value.ToTimeSpan()).TotalHours;
+                // TimeOnly'dan direkt saat farkını hesapla
+                var startHours = shiftStart.Value.Hour + (shiftStart.Value.Minute / 60.0);
+                var endHours = shiftEnd.Value.Hour + (shiftEnd.Value.Minute / 60.0);
+                dailyShiftHours = endHours - startHours;
+                
+                // Gece vardiyası (ör. 23:00-07:00) için 24 saat ekle
                 if (dailyShiftHours <= 0)
                 {
                     dailyShiftHours += 24;
@@ -97,12 +121,6 @@ namespace ProductivityAPI.Controllers
                 .Where(me => me.StartTime < end && (me.EndTime == null || me.EndTime >= start))
                 .ToListAsync();
 
-            // ProductionOrders'ı yükle (hedef üretim için)
-            var productionOrders = await _context.ProductionOrders
-                .AsNoTracking()
-                .Where(po => po.Status == "InProgress" || po.Status == "Completed")
-                .ToListAsync();
-            
             // Aktif WorkSessions'ları toplu olarak yükle (performans için)
             var activeWorkSessionsAll = await _context.WorkSessions
                 .AsNoTracking()
@@ -122,12 +140,20 @@ namespace ProductivityAPI.Controllers
                 var mEvents = machineEvents.Where(e => e.MachineId == m.Id).OrderBy(e => e.StartTime).ToList();
 
                 // Hedef üretim: Doğrudan ProductionOrders'dan (o makine için aktif emirler)
-                // Hem InProgress hem de Completed emirleri dahil et (tarih aralığında olanlar)
+                // ProductionOrders zaten tarih filtresi ile yüklenmiş (StartDate <= end && EndDate >= start)
                 int targetProduction = productionOrders
-                    .Where(po => po.MachineId == m.Id && 
-                           (po.Status == "InProgress" || 
-                            (po.Status == "Completed" && po.StartDate <= end && po.EndDate >= start)))
+                    .Where(po => po.MachineId == m.Id)
                     .Sum(po => po.PlannedQuantity);
+
+                if (targetProduction == 0)
+                {
+                    var machineOrderIds = sessions
+                        .Where(s => s.MachineId == m.Id && s.ProductionOrderId.HasValue)
+                        .Select(s => s.ProductionOrderId!.Value)
+                        .Distinct();
+                    targetProduction = machineOrderIds.Sum(orderId =>
+                        plannedQuantityByOrderId.TryGetValue(orderId, out var qty) ? qty : 0);
+                }
 
                 // Gerçek üretim: WorkSessions'lardan (tarih aralığında olanlar)
                 // ProductionOrderId'ye göre de filtrele
@@ -138,12 +164,11 @@ namespace ProductivityAPI.Controllers
                     .Sum(s => s.ProductionCount ?? 0);
                 
                 // Eğer ProductionCount yoksa, ProductionOrders'dan ActualQuantity'yi al
+                // ProductionOrders zaten tarih filtresi ile yüklenmiş
                 if (actualProduction == 0)
                 {
                     actualProduction = productionOrders
-                        .Where(po => po.MachineId == m.Id && 
-                               (po.Status == "InProgress" || po.Status == "Completed") &&
-                               po.StartDate <= end && po.EndDate >= start)
+                        .Where(po => po.MachineId == m.Id)
                         .Sum(po => po.ActualQuantity);
                 }
 
@@ -157,15 +182,51 @@ namespace ProductivityAPI.Controllers
                 double operatingHours = 0; // Çalışma süresi (MachineSessions toplamı)
                 double breakdownHours = 0; // Duruş süresi (MachineEvents toplamı)
 
-                // 1. ÇALIŞMA SAATLERİ: Tüm MachineSessions süreleri toplamı
+                // 1. ÇALIŞMA SAATLERİ: MachineSessions süreleri toplamı
+                // VARDIYA VARSA: Sadece vardiya saatleri içindeki çalışmayı say
+                // VARDIYA YOKSA: Tüm periyot içindeki çalışmayı say
                 foreach (var session in mSessions)
                 {
                     var sStart = session.StartTime;
                     var sEnd = session.EndTime ?? DateTime.Now;
-                    // Rapor aralığı ile kesişim
-                    var effStart = sStart < start ? start : sStart;
-                    var effEnd = sEnd > end ? end : sEnd;
-                    var duration = (effEnd - effStart).TotalHours;
+                    
+                    double duration = 0;
+                    
+                    if (shiftStart.HasValue && shiftEnd.HasValue)
+                    {
+                        // VARDIYA VARSA: Vardiya saatleri ile kesişim kontrolü
+                        var dStart = start.Date;
+                        var dEnd = end.Date;
+                        for (var d = dStart; d <= dEnd; d = d.AddDays(1))
+                        {
+                            var dayShiftStart = d.Add(shiftStart.Value.ToTimeSpan());
+                            var dayShiftEnd = d.Add(shiftEnd.Value.ToTimeSpan());
+                            if (dayShiftEnd <= dayShiftStart)
+                            {
+                                dayShiftEnd = dayShiftEnd.AddDays(1); // Gece vardiyası
+                            }
+                            
+                            // Session ile vardiya kesişimi
+                            var overlapStart = sStart > dayShiftStart ? sStart : dayShiftStart;
+                            var overlapEnd = sEnd < dayShiftEnd ? sEnd : dayShiftEnd;
+                            
+                            // Rapor aralığı ile de kesişim kontrolü
+                            overlapStart = overlapStart < start ? start : overlapStart;
+                            overlapEnd = overlapEnd > end ? end : overlapEnd;
+                            
+                            if (overlapEnd > overlapStart)
+                            {
+                                duration += (overlapEnd - overlapStart).TotalHours;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        // VARDIYA YOKSA: Rapor aralığı ile kesişim
+                        var effStart = sStart < start ? start : sStart;
+                        var effEnd = sEnd > end ? end : sEnd;
+                        duration = (effEnd - effStart).TotalHours;
+                    }
                     
                     if (duration > 0)
                     {
@@ -173,15 +234,51 @@ namespace ProductivityAPI.Controllers
                     }
                 }
 
-                // 2. DURUŞ SAATLERİ: Tüm MachineEvents süreleri toplamı
+                // 2. DURUŞ SAATLERİ: MachineEvents süreleri toplamı
+                // VARDIYA VARSA: Sadece vardiya saatleri içindeki duruşları say
+                // VARDIYA YOKSA: Tüm periyot içindeki duruşları say
                 foreach (var ev in mEvents)
                 {
                     var evStart = ev.StartTime;
                     var evEnd = ev.EndTime ?? DateTime.Now;
-                    // Rapor aralığı ile kesişim
-                    var effStart = evStart < start ? start : evStart;
-                    var effEnd = evEnd > end ? end : evEnd;
-                    var duration = (effEnd - effStart).TotalHours;
+                    
+                    double duration = 0;
+                    
+                    if (shiftStart.HasValue && shiftEnd.HasValue)
+                    {
+                        // VARDIYA VARSA: Vardiya saatleri ile kesişim kontrolü
+                        var dStart = start.Date;
+                        var dEnd = end.Date;
+                        for (var d = dStart; d <= dEnd; d = d.AddDays(1))
+                        {
+                            var dayShiftStart = d.Add(shiftStart.Value.ToTimeSpan());
+                            var dayShiftEnd = d.Add(shiftEnd.Value.ToTimeSpan());
+                            if (dayShiftEnd <= dayShiftStart)
+                            {
+                                dayShiftEnd = dayShiftEnd.AddDays(1); // Gece vardiyası
+                            }
+                            
+                            // Event ile vardiya kesişimi
+                            var overlapStart = evStart > dayShiftStart ? evStart : dayShiftStart;
+                            var overlapEnd = evEnd < dayShiftEnd ? evEnd : dayShiftEnd;
+                            
+                            // Rapor aralığı ile de kesişim kontrolü
+                            overlapStart = overlapStart < start ? start : overlapStart;
+                            overlapEnd = overlapEnd > end ? end : overlapEnd;
+                            
+                            if (overlapEnd > overlapStart)
+                            {
+                                duration += (overlapEnd - overlapStart).TotalHours;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        // VARDIYA YOKSA: Rapor aralığı ile kesişim
+                        var effStart = evStart < start ? start : evStart;
+                        var effEnd = evEnd > end ? end : evEnd;
+                        duration = (effEnd - effStart).TotalHours;
+                    }
                     
                     if (duration > 0)
                     {
@@ -189,16 +286,66 @@ namespace ProductivityAPI.Controllers
                     }
                 }
 
+                // Boş süre (breakdownHours) net vardiya süresini aşmamalı
+                if (totalShiftHoursInRange > 0)
+                {
+                    // VARDIYA VARSA: Boş süre net vardiya süresini aşamaz
+                    breakdownHours = Math.Min(breakdownHours, totalShiftHoursInRange);
+                }
+                else
+                {
+                    // VARDIYA YOKSA: Boş süre toplam periyot süresini aşamaz
+                    var totalPeriodHours = (end - start).TotalHours;
+                    breakdownHours = Math.Min(breakdownHours, totalPeriodHours);
+                }
+
                 // 3. BREAKDOWN DETAILS: Event Type bazlı duruş süreleri
+                // VARDIYA VARSA: Sadece vardiya saatleri içindeki duruşları say
+                // VARDIYA YOKSA: Tüm periyot içindeki duruşları say
                 var breakdownDetailsList = new List<BreakdownDetailDto>();
                 
                 foreach (var ev in mEvents)
                 {
                     var evStart = ev.StartTime;
                     var evEnd = ev.EndTime ?? DateTime.Now;
-                    var effStart = evStart < start ? start : evStart;
-                    var effEnd = evEnd > end ? end : evEnd;
-                    var duration = (effEnd - effStart).TotalHours;
+                    
+                    double duration = 0;
+                    
+                    if (shiftStart.HasValue && shiftEnd.HasValue)
+                    {
+                        // VARDIYA VARSA: Vardiya saatleri ile kesişim kontrolü
+                        var dStart = start.Date;
+                        var dEnd = end.Date;
+                        for (var d = dStart; d <= dEnd; d = d.AddDays(1))
+                        {
+                            var dayShiftStart = d.Add(shiftStart.Value.ToTimeSpan());
+                            var dayShiftEnd = d.Add(shiftEnd.Value.ToTimeSpan());
+                            if (dayShiftEnd <= dayShiftStart)
+                            {
+                                dayShiftEnd = dayShiftEnd.AddDays(1); // Gece vardiyası
+                            }
+                            
+                            // Event ile vardiya kesişimi
+                            var overlapStart = evStart > dayShiftStart ? evStart : dayShiftStart;
+                            var overlapEnd = evEnd < dayShiftEnd ? evEnd : dayShiftEnd;
+                            
+                            // Rapor aralığı ile de kesişim kontrolü
+                            overlapStart = overlapStart < start ? start : overlapStart;
+                            overlapEnd = overlapEnd > end ? end : overlapEnd;
+                            
+                            if (overlapEnd > overlapStart)
+                            {
+                                duration += (overlapEnd - overlapStart).TotalHours;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        // VARDIYA YOKSA: Rapor aralığı ile kesişim
+                        var effStart = evStart < start ? start : evStart;
+                        var effEnd = evEnd > end ? end : evEnd;
+                        duration = (effEnd - effStart).TotalHours;
+                    }
                     
                     if (duration > 0.0001) // 0.36 saniye = 0.0001 saat (çok küçük duruşları bile dahil et)
                     {
@@ -269,49 +416,77 @@ namespace ProductivityAPI.Controllers
                 
                 // 2. ÜRETİM VERİMLİLİĞİ = (Gerçek Üretim / Hedef Üretim) × 100
                 double productionEfficiency = targetProduction > 0 ? ((double)actualProduction / targetProduction) * 100.0 : 0;
+                double capacityUtilizationPercent = targetProduction > 0
+                    ? Math.Round(((double)actualProduction / targetProduction) * 100.0, 1)
+                    : 0.0;
                 
                 // KULLANILABILIRLIK HESAPLAMA
+                // MachineSessions toplamı = operatingHours
+                // MachineEvents toplamı = breakdownHours
+                // Etkin Çalışma = operatingHours - breakdownHours
+                // Verimlilik = (Etkin Çalışma / Vardiya) × 100
+                
+                // Etkin çalışma süresi = operatingHours - breakdownHours
+                var etkinCalisma = Math.Max(0, operatingHours - breakdownHours);
+                
                 if (totalShiftHoursInRange > 0)
                 {
-                    // VARDIYA VARSA: Fiili Çalışma = Vardiya - Duruş
+                    // VARDIYA VARSA: Fiili Çalışma = operatingHours - breakdownHours
                     // Kullanılabilirlik = (Fiili Çalışma / Vardiya) × 100
-                    var fiiliCalisma = Math.Max(0, totalShiftHoursInRange - breakdownHours);
-                    timeEfficiency = (fiiliCalisma / totalShiftHoursInRange) * 100.0;
-                    
-                    if (targetProduction > 0)
+                    // ÖNEMLİ: Etkin çalışma 0 ise verimlilik 0 olmalı
+                    if (etkinCalisma <= 0)
                     {
-                        efficiencyPercent = Math.Round((timeEfficiency + productionEfficiency) / 2.0, 1);
+                        timeEfficiency = 0.0;
+                        efficiencyPercent = 0.0;
                     }
                     else
                     {
-                        efficiencyPercent = Math.Round(timeEfficiency, 1);
-                    }
-                }
-                else
-                {
-                    // VARDIYA YOKSA: Kullanılabilirlik = Çalışma / (Çalışma + Duruş) × 100
-                    var totalObservedHours = operatingHours + breakdownHours;
-                    
-                    if (totalObservedHours > 0)
-                    {
-                        timeEfficiency = (operatingHours / totalObservedHours) * 100.0;
+                        timeEfficiency = (etkinCalisma / totalShiftHoursInRange) * 100.0;
                         
                         if (targetProduction > 0)
                         {
-                            efficiencyPercent = Math.Round((timeEfficiency + productionEfficiency) / 2.0, 1);
+                            // Üretim verimliliği de etkin çalışma varsa hesaplanır
+                            var prodEff = ((double)actualProduction / targetProduction) * 100.0;
+                            efficiencyPercent = Math.Round((timeEfficiency + prodEff) / 2.0, 1);
                         }
                         else
                         {
                             efficiencyPercent = Math.Round(timeEfficiency, 1);
                         }
                     }
-                    else if (operatingHours > 0)
+                }
+                else
+                {
+                    // VARDIYA YOKSA: Toplam Periyot Süresi Bazlı Kullanılabilirlik
+                    // Toplam Periyot Süresi = Rapor Aralığındaki Toplam Saat (örn: 1 gün = 24 saat, 1 hafta = 168 saat)
+                    // Fiili Çalışma = operatingHours - breakdownHours
+                    // Kullanılabilirlik = (Fiili Çalışma / Toplam Periyot) × 100
+                    var totalPeriodHours = (end - start).TotalHours;
+                    
+                    if (etkinCalisma <= 0)
                     {
-                        efficiencyPercent = 100.0;
+                        // Etkin çalışma 0 ise verimlilik 0
+                        timeEfficiency = 0.0;
+                        efficiencyPercent = 0.0;
                     }
-                    else if (targetProduction > 0)
+                    else if (totalPeriodHours > 0)
                     {
-                        efficiencyPercent = Math.Round(productionEfficiency, 1);
+                        timeEfficiency = (etkinCalisma / totalPeriodHours) * 100.0;
+                        
+                        if (targetProduction > 0)
+                        {
+                            var prodEff = ((double)actualProduction / targetProduction) * 100.0;
+                            efficiencyPercent = Math.Round((timeEfficiency + prodEff) / 2.0, 1);
+                        }
+                        else
+                        {
+                            efficiencyPercent = Math.Round(timeEfficiency, 1);
+                        }
+                    }
+                    else if (operatingHours > 0 && breakdownHours == 0)
+                    {
+                        // Sadece operatingHours varsa ve duruş yoksa %100
+                        efficiencyPercent = 100.0;
                     }
                     else
                     {
@@ -333,9 +508,11 @@ namespace ProductivityAPI.Controllers
                         OperatingHours = Math.Round(operatingHours, 2),
                         BreakdownHours = Math.Round(breakdownHours, 2),
                         TopluMolaHours = 0, // KALDIRILDI
+                        TotalShiftHours = Math.Round(totalShiftHoursInRange, 2), // Net vardiya süresi (mola çıkarılmış)
                         DistinctEmployees = actualEmployeeCount, // Toplam çalışan (rapor tarihinde)
                         ActiveEmployees = activeEmployeeCount, // YENİ: Şu anda aktif çalışan
-                        BreakdownDetails = breakdownDetails // EKLENDİ
+                        BreakdownDetails = breakdownDetails, // EKLENDİ
+                        CapacityUtilizationPercent = capacityUtilizationPercent
                     });
                 }
             }
@@ -355,15 +532,35 @@ namespace ProductivityAPI.Controllers
             var employees = await _context.Employees.AsNoTracking().ToListAsync();
             var machines = await _context.Machines.AsNoTracking().ToListAsync();
 
+            var employeeProductionOrders = await _context.ProductionOrders
+                .AsNoTracking()
+                .Where(po => po.Status != "Cancelled" &&
+                             po.StartDate <= end &&
+                             (po.EndDate == null || po.EndDate >= start))
+                .ToListAsync();
+
+            var plannedQuantityByOrderId = employeeProductionOrders
+                .GroupBy(po => po.Id)
+                .ToDictionary(g => g.Key, g => g.Sum(po => po.PlannedQuantity));
+
             var sessions = await _context.WorkSessions
                 .AsNoTracking()
                 .Where(ws => ws.StartTime < end && (ws.EndTime == null || ws.EndTime >= start))
+                .Include(ws => ws.ProductionOrder)
                 .ToListAsync();
 
+            var distinctEmployeesPerOrder = sessions
+                .Where(s => s.ProductionOrderId.HasValue)
+                .GroupBy(s => s.ProductionOrderId!.Value)
+                .ToDictionary(
+                    g => g.Key,
+                    g => g.Select(x => x.EmployeeId).Distinct().Count()
+                );
+
+            // WorkerEvents: Rapor aralığı ile kesişen tüm eventleri al
             var workerEvents = await _context.WorkerEvents
                 .AsNoTracking()
-                .Where(we => (we.StartTime.Date >= start.Date && we.StartTime.Date <= end.Date) || 
-                            (we.EndTime.HasValue && we.EndTime.Value.Date >= start.Date && we.EndTime.Value.Date <= end.Date))
+                .Where(we => we.StartTime < end && (we.EndTime == null || we.EndTime >= start))
                 .ToListAsync();
 
             var machineEvents = await _context.MachineEvents
@@ -372,18 +569,44 @@ namespace ProductivityAPI.Controllers
                 .ToListAsync();
 
             // Aktif vardiya penceresi (çalışan verimliliği vardiya saatine göre hesaplanır)
-            var activeShift = await _context.Shifts.AsNoTracking().FirstOrDefaultAsync(s => s.IsActive);
+            var activeShift = await _context.Shifts
+                .AsNoTracking()
+                .Include(s => s.ShiftBreaks)
+                .FirstOrDefaultAsync(s => s.IsActive);
             TimeOnly? shiftStart = activeShift?.StartTime;
             TimeOnly? shiftEnd = activeShift?.EndTime;
             double dailyShiftHours = 0;
+            double dailyBreakHours = 0; // Vardiya molaları toplam süresi
+            
             if (shiftStart.HasValue && shiftEnd.HasValue)
             {
-                dailyShiftHours = (shiftEnd.Value.ToTimeSpan() - shiftStart.Value.ToTimeSpan()).TotalHours;
+                // TimeOnly'dan direkt saat farkını hesapla
+                var startHours = shiftStart.Value.Hour + (shiftStart.Value.Minute / 60.0);
+                var endHours = shiftEnd.Value.Hour + (shiftEnd.Value.Minute / 60.0);
+                dailyShiftHours = endHours - startHours;
+                
                 // Gece vardiyası (ör. 23:00-07:00) için 24 saat ekle
                 if (dailyShiftHours <= 0)
                 {
                     dailyShiftHours += 24;
                 }
+                
+                // Vardiya molaları hesapla (ShiftBreaks tablosundan)
+                if (activeShift != null && activeShift.ShiftBreaks != null && activeShift.ShiftBreaks.Any())
+                {
+                    foreach (var shiftBreak in activeShift.ShiftBreaks.Where(sb => sb.IsActive))
+                    {
+                        var breakDuration = (shiftBreak.EndTime.ToTimeSpan() - shiftBreak.StartTime.ToTimeSpan()).TotalHours;
+                        if (breakDuration <= 0)
+                        {
+                            breakDuration += 24; // Gece molası için
+                        }
+                        dailyBreakHours += breakDuration;
+                    }
+                }
+                
+                // NET VARDIYA SÜRESİ = Toplam Vardiya - Toplam Mola Süresi
+                dailyShiftHours = Math.Max(0, dailyShiftHours - dailyBreakHours);
             }
 
             var result = new List<EmployeeEfficiencyDto>();
@@ -400,15 +623,46 @@ namespace ProductivityAPI.Controllers
                 double totalWorkHours = 0;
                 int productionCount = 0;
                 double expectedProduction = 0;
-                var employeeBreakReasons = new HashSet<string>();
+                var breakReasonDetails = new List<BreakReasonDetailDto>();
+                var machineDowntimeDetails = new List<BreakReasonDetailDto>(); // Makine duruşları için ayrı liste
+
+                // Önce tüm kişisel molaları topla (WorkSession hesaplamasında çıkarılması için)
+                var employeePersonalBreaks = workerEvents
+                    .Where(w => w.EmployeeId == emp.Id && 
+                           (w.EventType == WorkerEventType.KişiselMola || w.EventType == WorkerEventType.İhtiyaçMolası))
+                    .ToList();
 
                 foreach (var s in eSessions)
                 {
-                    // Açık session'lar için DateTime.Now kullan, rapor bitiş saati değil
-                    var sEnd = s.EndTime ?? (DateTime.Now < end ? DateTime.Now : end);
+                    var sessionEnd = s.EndTime ?? (DateTime.Now < end ? DateTime.Now : end);
+                    if (sessionEnd <= start) continue;
+
+                    var sessionStartClamped = s.StartTime < start ? start : s.StartTime;
+                    var sessionEndClamped = sessionEnd > end ? end : sessionEnd;
+                    if (sessionEndClamped <= sessionStartClamped) continue;
+
+                    var sessionTotalOverlapHours = (sessionEndClamped - sessionStartClamped).TotalHours;
+                    double shiftOverlapHours = 0;
+
+                    // Session içindeki kişisel mola sürelerini çıkar
+                    double sessionBreakHours = 0;
+                    foreach (var breakEvent in employeePersonalBreaks)
+                    {
+                        var breakEnd = breakEvent.EndTime ?? (DateTime.Now < end ? DateTime.Now : end);
+                        // Mola ile session kesişimi
+                        if (breakEvent.StartTime < sessionEndClamped && breakEnd > sessionStartClamped)
+                        {
+                            var breakOverlapStart = breakEvent.StartTime > sessionStartClamped ? breakEvent.StartTime : sessionStartClamped;
+                            var breakOverlapEnd = breakEnd < sessionEndClamped ? breakEnd : sessionEndClamped;
+                            if (breakOverlapEnd > breakOverlapStart)
+                            {
+                                sessionBreakHours += (breakOverlapEnd - breakOverlapStart).TotalHours;
+                            }
+                        }
+                    }
+
                     if (shiftStart.HasValue && shiftEnd.HasValue)
                     {
-                        // Gün gün vardiya penceresi ile kesişim
                         var dStart = start.Date;
                         var dEnd = end.Date;
                         for (var d = dStart; d <= dEnd; d = d.AddDays(1))
@@ -419,14 +673,14 @@ namespace ProductivityAPI.Controllers
                             {
                                 dayShiftEnd = dayShiftEnd.AddDays(1);
                             }
-                            var ovStart = s.StartTime < dayShiftStart ? dayShiftStart : s.StartTime;
-                            if (ovStart < start) ovStart = start;
-                            var ovEnd = sEnd > dayShiftEnd ? dayShiftEnd : sEnd;
-                            if (ovEnd > end) ovEnd = end;
+
+                            var ovStart = sessionStartClamped > dayShiftStart ? sessionStartClamped : dayShiftStart;
+                            var ovEnd = sessionEndClamped < dayShiftEnd ? sessionEndClamped : dayShiftEnd;
+
                             if (ovEnd > ovStart)
                             {
                                 var overlapHours = (ovEnd - ovStart).TotalHours;
-                                totalWorkHours += overlapHours;
+                                shiftOverlapHours += overlapHours;
 
                                 // Makine arızası saatleri beklenen üretimden düşülür (Toplu mola kaldırıldı)
                                 double blockedByMachineHours = 0;
@@ -481,18 +735,12 @@ namespace ProductivityAPI.Controllers
                             }
                         }
                     }
-                    else
-                    {
-                        // Vardiya tanımlı değilse tüm aralıkta kesişim
-                        var overlapStart = s.StartTime < start ? start : s.StartTime;
-                        var overlapEnd = sEnd > end ? end : sEnd;
-                        if (overlapEnd > overlapStart)
-                        {
-                            var overlapHours = (overlapEnd - overlapStart).TotalHours;
-                            totalWorkHours += overlapHours;
-                            // Vardiya tanımı yoksa beklenen üretimi hesaplamıyoruz
-                        }
-                    }
+
+                    var hoursToAdd = shiftOverlapHours > 0 ? shiftOverlapHours : sessionTotalOverlapHours;
+                    // Toplam çalışma süresine session süresini ekle (mola dahil)
+                    totalWorkHours += hoursToAdd;
+                    Console.WriteLine($"[EmployeeReport] {emp.Name} session {s.Id} -> +{hoursToAdd:F3} saat (shiftOverlap={shiftOverlapHours:F3}, sessionBreaksIncluded={sessionBreakHours:F3})");
+
                     if (s.EndTime != null && s.ProductionCount.HasValue)
                     {
                         productionCount += s.ProductionCount.Value;
@@ -500,113 +748,438 @@ namespace ProductivityAPI.Controllers
                 }
 
                 // Kişisel molalar (çalışan verimliliğinden düş)
-                // Rapor aralığı ile kesişen tüm molaları hesapla
-                double personalBreakHours = 0;
-                double machineDowntimeHours = 0; // YENİ: Makine duruşları
+                // VARDIYA VARSA: Sadece vardiya saatleri içindeki molaları say
+                // VARDIYA YOKSA: Rapor aralığı ile kesişen tüm molaları say
+                double personalBreakHours = 0; // Sadece kişisel molalar (verimlilik hesaplaması için)
+                double machineDowntimeHoursRaw = 0; // Makine duruşları (verimlilik hesaplaması için, yuvarlanmamış)
+                double totalBreakHoursForDisplay = 0; // Toplam mola süresi (gösterim için: kişisel + makine duruşu)
                 
                 foreach (var e in workerEvents.Where(w => w.EmployeeId == emp.Id))
                 {
                     if (e.EventType == WorkerEventType.KişiselMola || e.EventType == WorkerEventType.İhtiyaçMolası)
                     {
-                        var eEnd = e.EndTime ?? DateTime.Now;
-                        // Rapor aralığı ile kesişim kontrolü
+                        // WorkerEvent'in StartTime ve EndTime'ından direkt mola süresini hesapla
+                        var eEnd = e.EndTime ?? (DateTime.Now < end ? DateTime.Now : end); // EndTime null ise şu anki zamanı veya rapor bitiş zamanını kullan
+                        
+                        // Rapor aralığı ile kesişim süresini hesapla (gösterim için)
+                        double displayMolaSuresi = 0;
                         if (e.StartTime < end && eEnd > start)
                         {
                             var overlapStart = e.StartTime < start ? start : e.StartTime;
                             var overlapEnd = eEnd > end ? end : eEnd;
                             if (overlapEnd > overlapStart)
                             {
-                                // Rapor aralığına denk gelen mola süresini ekle
-                                var molaSuresi = (overlapEnd - overlapStart).TotalHours;
-                                personalBreakHours += molaSuresi;
-                                // Reason field'ını kullan, yoksa EventType'dan oluştur
-                                var reasonText = !string.IsNullOrEmpty(e.Reason) 
-                                    ? e.Reason 
-                                    : (e.EventType == WorkerEventType.KişiselMola ? "Kişisel Mola" : "İhtiyaç Molası");
-                                employeeBreakReasons.Add(reasonText);
+                                displayMolaSuresi = (overlapEnd - overlapStart).TotalHours;
                             }
+                        }
+                        
+                        // Eğer kesişim yoksa veya 0 ise, direkt mola süresini kullan (rapor aralığı içinde)
+                        if (displayMolaSuresi <= 0)
+                        {
+                            var toplamMolaSuresi = (eEnd - e.StartTime).TotalHours;
+                            // Sadece rapor aralığı içindeyse kullan
+                            if (e.StartTime >= start && e.StartTime < end)
+                            {
+                                displayMolaSuresi = Math.Min(toplamMolaSuresi, (end - e.StartTime).TotalHours);
+                            }
+                        }
+                        
+                        // Verimlilik hesaplaması için vardiya kontrolü yap
+                        double molaSuresi = 0;
+                        if (shiftStart.HasValue && shiftEnd.HasValue)
+                        {
+                            // VARDIYA VARSA: Vardiya saatleri ile kesişim kontrolü
+                            var dStart = start.Date;
+                            var dEnd = end.Date;
+                            for (var d = dStart; d <= dEnd; d = d.AddDays(1))
+                            {
+                                var dayShiftStart = d.Add(shiftStart.Value.ToTimeSpan());
+                                var dayShiftEnd = d.Add(shiftEnd.Value.ToTimeSpan());
+                                if (dayShiftEnd <= dayShiftStart)
+                                {
+                                    dayShiftEnd = dayShiftEnd.AddDays(1); // Gece vardiyası
+                                }
+                                
+                                // Event ile vardiya kesişimi
+                                var overlapStart = e.StartTime > dayShiftStart ? e.StartTime : dayShiftStart;
+                                var overlapEnd = eEnd < dayShiftEnd ? eEnd : dayShiftEnd;
+                                
+                                // Rapor aralığı ile de kesişim kontrolü
+                                overlapStart = overlapStart < start ? start : overlapStart;
+                                overlapEnd = overlapEnd > end ? end : overlapEnd;
+                                
+                                if (overlapEnd > overlapStart)
+                                {
+                                    molaSuresi += (overlapEnd - overlapStart).TotalHours;
+                                }
+                            }
+                        }
+                        else
+                        {
+                            // VARDIYA YOKSA: Rapor aralığı ile kesişim
+                            molaSuresi = displayMolaSuresi;
+                        }
+                        
+                        // Verimlilik hesaplaması için ekle
+                        if (molaSuresi > 0)
+                        {
+                            personalBreakHours += molaSuresi;
+                        }
+                        
+                        // Gösterim için: Sadece displayMolaSuresi > 0 ise ekle
+                        if (displayMolaSuresi > 0)
+                        {
+                            var reasonText = !string.IsNullOrEmpty(e.Reason) 
+                                ? e.Reason 
+                                : (e.EventType == WorkerEventType.KişiselMola ? "Kişisel Mola" : "İhtiyaç Molası");
+                            var breakMinutesRaw = displayMolaSuresi * 60.0;
+                            // Frontend ile uyumlu olması için tam sayıya yuvarla (frontend Math.round kullanıyor)
+                            var breakMinutesRounded = Math.Round(breakMinutesRaw);
+                            // Toplamı yuvarlanmış dakika değerinden hesapla (tutarlılık için)
+                            var breakHoursFromRounded = breakMinutesRounded / 60.0;
+                            totalBreakHoursForDisplay += breakHoursFromRounded;
+                            breakReasonDetails.Add(new BreakReasonDetailDto { Label = reasonText, Minutes = breakMinutesRounded });
+                            Console.WriteLine($"[BreakAdd] {emp.Name} -> {reasonText}: {breakMinutesRaw:F2} dk -> {breakMinutesRounded} dk (display={displayMolaSuresi:F3}h)");
                         }
                     }
                     // YENİ: Makine duruşları (Reason'da "Makine Durdu:" olanlar)
                     else if (e.EventType == WorkerEventType.Diğer && e.Reason != null && e.Reason.StartsWith("Makine Durdu:"))
                     {
-                        var eEnd = e.EndTime ?? DateTime.Now;
-                        // Rapor aralığı ile kesişim kontrolü
+                        // WorkerEvent'in StartTime ve EndTime'ından direkt duruş süresini hesapla
+                        var eEnd = e.EndTime ?? (DateTime.Now < end ? DateTime.Now : end); // EndTime null ise şu anki zamanı veya rapor bitiş zamanını kullan
+                        
+                        // Gösterim için: Rapor aralığı ile kesişim süresini hesapla
+                        double displayDowntimeDuration = 0;
                         if (e.StartTime < end && eEnd > start)
                         {
                             var overlapStart = e.StartTime < start ? start : e.StartTime;
                             var overlapEnd = eEnd > end ? end : eEnd;
                             if (overlapEnd > overlapStart)
                             {
-                                var downtimeDuration = (overlapEnd - overlapStart).TotalHours;
-                                var downtimeMinutes = Math.Round(downtimeDuration * 60);
-                                machineDowntimeHours += downtimeDuration;
-                                
-                                // "Makine Durdu: İplik Değişimi" → "İplik Değişimi: 5dk" formatına çevir
-                                var reasonText = e.Reason.Replace("Makine Durdu: ", "");
-                                var formattedReason = $"{reasonText}: {downtimeMinutes}dk";
-                                employeeBreakReasons.Add(formattedReason);
+                                displayDowntimeDuration = (overlapEnd - overlapStart).TotalHours;
                             }
+                        }
+                        
+                        // Eğer kesişim yoksa veya 0 ise, direkt duruş süresini kullan (rapor aralığı içinde)
+                        if (displayDowntimeDuration <= 0)
+                        {
+                            var toplamDowntimeSuresi = (eEnd - e.StartTime).TotalHours;
+                            // Sadece rapor aralığı içindeyse kullan
+                            if (e.StartTime >= start && e.StartTime < end)
+                            {
+                                displayDowntimeDuration = Math.Min(toplamDowntimeSuresi, (end - e.StartTime).TotalHours);
+                            }
+                        }
+                        
+                        // Gösterim için: Sadece displayDowntimeDuration > 0 ise ekle
+                        if (displayDowntimeDuration > 0)
+                        {
+                            var downtimeMinutesRaw = displayDowntimeDuration * 60.0;
+                            // Frontend ile uyumlu olması için tam sayıya yuvarla (frontend Math.round kullanıyor)
+                            var downtimeMinutesRounded = Math.Round(downtimeMinutesRaw);
+                            // Toplamı yuvarlanmış dakika değerinden hesapla (tutarlılık için)
+                            var downtimeHoursFromRounded = downtimeMinutesRounded / 60.0;
+                            totalBreakHoursForDisplay += downtimeHoursFromRounded;
+                            machineDowntimeHoursRaw += displayDowntimeDuration; // Verimlilik hesaplaması için orijinal değeri kullan (yuvarlanmamış)
+                            
+                            var reasonText = e.Reason.Replace("Makine Durdu: ", "");
+                            var machineDowntimeDetail = new BreakReasonDetailDto { Label = reasonText, Minutes = downtimeMinutesRounded };
+                            breakReasonDetails.Add(machineDowntimeDetail); // Toplam mola listesine de ekle
+                            machineDowntimeDetails.Add(machineDowntimeDetail); // Makine duruşu listesine de ekle
+                            Console.WriteLine($"[BreakAdd] {emp.Name} -> {reasonText}: {downtimeMinutesRaw:F2} dk -> {downtimeMinutesRounded} dk (makine, display={displayDowntimeDuration:F3}h)");
                         }
                     }
                 }
 
-                // Makine arızası çalışan verimliliğini etkilemez → düşmüyoruz
-                var effectiveHours = Math.Max(0, totalWorkHours - personalBreakHours);
-                double productivityPerHour = effectiveHours > 0 ? Math.Round(productionCount / effectiveHours, 2) : 0;
-                
-                // Vardiya süresi hesapla (gün sayısı * günlük vardiya saati)
+            // Eğer hâlâ mola detayı oluşmadıysa, WorkerEvents tablosundan yeniden türet
+            if (breakReasonDetails.Count == 0)
+            {
+                var relatedEvents = workerEvents.Where(w => w.EmployeeId == emp.Id).ToList();
+                foreach (var we in relatedEvents)
+                {
+                    bool isPersonal = we.EventType == WorkerEventType.KişiselMola || we.EventType == WorkerEventType.İhtiyaçMolası;
+                    bool isMachine = we.EventType == WorkerEventType.Diğer && !string.IsNullOrWhiteSpace(we.Reason) && we.Reason.StartsWith("Makine Durdu:");
+                    if (!isPersonal && !isMachine) continue;
+
+                    var label = !string.IsNullOrWhiteSpace(we.Reason)
+                        ? we.Reason!
+                        : (we.EventType == WorkerEventType.KişiselMola ? "Kişisel Mola" : "İhtiyaç Molası");
+                    if (isMachine)
+                    {
+                        label = label.Replace("Makine Durdu: ", "");
+                    }
+
+                    // Rapor aralığı ile kesişim süresini hesapla
+                    var weEnd = we.EndTime ?? (DateTime.Now < end ? DateTime.Now : end);
+                    double displayDuration = 0;
+                    if (we.StartTime < end && weEnd > start)
+                    {
+                        var overlapStart = we.StartTime < start ? start : we.StartTime;
+                        var overlapEnd = weEnd > end ? end : weEnd;
+                        if (overlapEnd > overlapStart)
+                        {
+                            displayDuration = (overlapEnd - overlapStart).TotalMinutes;
+                        }
+                    }
+                    
+                    // Eğer kesişim yoksa, direkt süreyi kullan (rapor aralığı içinde)
+                    if (displayDuration <= 0)
+                    {
+                        var totalDuration = (weEnd - we.StartTime).TotalMinutes;
+                        if (we.StartTime >= start && we.StartTime < end)
+                        {
+                            displayDuration = Math.Min(totalDuration, (end - we.StartTime).TotalMinutes);
+                        }
+                    }
+                    
+                    if (displayDuration <= 0.1) continue;
+
+                    // Frontend ile uyumlu olması için tam sayıya yuvarla
+                    var displayDurationRounded = Math.Round(displayDuration);
+                    var displayHoursFromRounded = displayDurationRounded / 60.0;
+
+                    var detail = new BreakReasonDetailDto
+                    {
+                        Label = label,
+                        Minutes = displayDurationRounded
+                    };
+                    
+                    breakReasonDetails.Add(detail);
+                    
+                    // Makine duruşu ise ayrı listeye de ekle
+                    if (isMachine)
+                    {
+                        machineDowntimeDetails.Add(detail);
+                        machineDowntimeHoursRaw += displayDuration / 60.0; // Verimlilik hesaplaması için orijinal değeri kullan
+                    }
+                    
+                    totalBreakHoursForDisplay += displayHoursFromRounded;
+                }
+            }
+
+                // Vardiya süresi hesapla (gün sayısı * net günlük vardiya saati)
                 var dayCount = (end.Date - start.Date).Days + 1;
-                var totalShiftHours = dailyShiftHours * dayCount;
+                var totalShiftHours = dailyShiftHours * dayCount; // Artık net vardiya süresi (mola çıkarılmış)
+                
+                // Kişisel molaları breakReasonDetails'den hesapla (tutarlılık için)
+                // breakReasonDetails içindeki kişisel molalar: Kişisel Mola ve İhtiyaç Molası
+                // Makine duruşlarını (machineDowntimeDetails) hariç tut
+                var personalBreakMinutesFromDetails = breakReasonDetails
+                    .Where(d => !machineDowntimeDetails.Contains(d)) // Makine duruşlarını hariç tut
+                    .Sum(d => d.Minutes);
+                var personalBreakHoursFromDetails = personalBreakMinutesFromDetails / 60.0;
+                
+                // Eğer breakReasonDetails'de kişisel mola varsa, onu kullan; yoksa eski hesaplamayı kullan
+                if (personalBreakMinutesFromDetails > 0)
+                {
+                    personalBreakHours = personalBreakHoursFromDetails;
+                }
+                
+                // Kişisel molalar (personalBreakHours) net vardiya süresini aşmamalı
+                if (totalShiftHours > 0)
+                {
+                    // VARDIYA VARSA: Kişisel molalar net vardiya süresini aşamaz
+                    personalBreakHours = Math.Min(personalBreakHours, totalShiftHours);
+                }
+                else
+                {
+                    // VARDIYA YOKSA: Kişisel molalar toplam periyot süresini aşamaz
+                    var totalPeriodHours = (end - start).TotalHours;
+                    personalBreakHours = Math.Min(personalBreakHours, totalPeriodHours);
+                }
+                
+                // NOT: Makine duruşu sırasında çalışanın başka yerde çalışıp çalışmadığını kontrol etme kaldırıldı
+                // Çünkü makine duruşu ne etkin süreyi ne de verimliliği etkiler
+                // Makine duruşu sadece gösterim için "Toplam Mola Süresi" ve "BreakReasonDetails" içinde yer alır
+                
+                // Etkin süre: Toplam çalışma - Kişisel molalar
+                // ÖNEMLİ: Makine duruşu ne etkin süreyi ne de verimliliği etkiler (sadece kişisel molalar etkiler)
+                // Makine duruşu sadece gösterim için "Toplam Mola Süresi" içinde yer alır
+                var effectiveHoursForDisplay = Math.Max(0, totalWorkHours - personalBreakHours);
+                // Verimlilik hesaplaması için: Sadece kişisel molalar çıkarılır (makine duruşu etkilemez)
+                var effectiveHoursForEfficiency = Math.Max(0, totalWorkHours - personalBreakHours);
+                var effectiveHours = effectiveHoursForDisplay; // Gösterim için (artık aynı)
+                
+                double productivityPerHour = effectiveHoursForEfficiency > 0 ? Math.Round(productionCount / effectiveHoursForEfficiency, 2) : 0;
+                
+                // Debug log
+                Console.WriteLine($"[EmployeeReport] {emp.Name} -> totalWorkHours={totalWorkHours:F3}, personalBreakHours={personalBreakHours:F3}, effectiveHours={effectiveHours:F3}, effectiveForEfficiency={effectiveHoursForEfficiency:F3}");
                 
                 // Hedef üretimi Üretim Emirlerinden al (WorkSession'ların ProductionOrder'larından)
-                var targetProduction = eSessions
+                var employeeOrderIds = eSessions
                     .Where(s => s.ProductionOrderId.HasValue)
-                    .Select(s => s.ProductionOrder)
-                    .Where(po => po != null)
-                    .Sum(po => po!.PlannedQuantity);
-                
-                // VERİMLİLİK HESABI (2 bileşenli)
-                // 1. SÜRE VERİMLİLİĞİ = (Etkin Çalışma / Vardiya) × 100
-                double timeEfficiency = totalShiftHours > 0 ? (effectiveHours / totalShiftHours) * 100.0 : 0;
-                
-                // 2. ÜRETİM VERİMLİLİĞİ = (Gerçek Üretim / Hedef Üretim) × 100
-                double productionEfficiency = targetProduction > 0 ? ((double)productionCount / targetProduction) * 100.0 : 0;
-                
-                // TOPLAM VERİMLİLİK = Ortalama
-                double efficiencyPercent = 0;
-                if (targetProduction > 0 && totalShiftHours > 0)
+                    .Select(s => s.ProductionOrderId!.Value)
+                    .Distinct()
+                    .ToList();
+
+                var targetProduction = employeeOrderIds.Sum(orderId =>
+                    plannedQuantityByOrderId.TryGetValue(orderId, out var qty) ? qty : 0);
+
+                var plannedEmployeeSum = employeeOrderIds.Sum(orderId =>
                 {
-                    // Her iki faktör de varsa ortalama al
-                    efficiencyPercent = Math.Round((timeEfficiency + productionEfficiency) / 2.0, 1);
-                }
-                else if (totalShiftHours > 0)
+                    var order = employeeProductionOrders.FirstOrDefault(po => po.Id == orderId);
+                    var plannedCount = order?.PlannedEmployeeCount ?? 0;
+                    if (plannedCount <= 0 && distinctEmployeesPerOrder.TryGetValue(orderId, out var actualDistinct))
+                    {
+                        plannedCount = actualDistinct;
+                    }
+                    return plannedCount;
+                });
+
+                double plannedPerEmployee = 0;
+                if (targetProduction > 0)
                 {
-                    // Sadece süre bazlı (hedef üretim yoksa)
-                    efficiencyPercent = Math.Round(timeEfficiency, 1);
+                    var divisor = plannedEmployeeSum > 0 ? plannedEmployeeSum : 1;
+                    plannedPerEmployee = (double)targetProduction / divisor;
                 }
-                else if (totalWorkHours > 0)
+
+                double perEmployeePerformancePercent = (plannedPerEmployee > 0)
+                    ? Math.Round((productionCount / plannedPerEmployee) * 100.0, 1)
+                    : 0.0;
+                
+                // VERİMLİLİK HESABI (2 ayrı metrik)
+                // NOT: Makine duruşu verimliliğe etki etmez, bu yüzden effectiveHoursForEfficiency kullanılır
+                // 1. SÜRE VERİMLİLİĞİ = (Etkin Çalışma / Vardiya) × 100 (Sadece etkin süre bazlı)
+                // 2. ÜRETİM VERİMLİLİĞİ = (Süre Verimliliği + Üretim Verimliliği) / 2 (Hem süre hem üretim faktörleri)
+                
+                double timeEfficiencyPercent = 0; // Sadece süre verimliliği
+                double productionEfficiencyPercent = 0; // Hem süre hem üretim verimliliği
+                double productionEfficiencyOnly = 0; // Sadece üretim verimliliği (Gerçek Üretim / Hedef Üretim) × 100
+                
+                // Üretim verimliliği hesapla (sadece üretim faktörü)
+                if (targetProduction > 0)
                 {
-                    // Vardiya tanımlı değilse, etkin çalışma yüzdesini göster
-                    efficiencyPercent = Math.Round((effectiveHours / totalWorkHours) * 100.0, 1);
+                    productionEfficiencyOnly = ((double)productionCount / targetProduction) * 100.0;
                 }
                 
+                if (totalShiftHours > 0)
+                {
+                    // VARDIYA VARSA
+                    // Süre verimliliği: Sadece etkin süre bazlı
+                    if (effectiveHoursForEfficiency > 0)
+                    {
+                        timeEfficiencyPercent = (effectiveHoursForEfficiency / totalShiftHours) * 100.0;
+                    }
+                    else
+                    {
+                        timeEfficiencyPercent = 0.0;
+                    }
+                    
+                    // Üretim verimliliği: Hem süre hem üretim faktörlerinin ortalaması
+                    if (targetProduction > 0 && productionCount > 0)
+                    {
+                        if (effectiveHoursForEfficiency > 0)
+                        {
+                            // Hem süre hem üretim varsa ortalama al
+                            productionEfficiencyPercent = (timeEfficiencyPercent + productionEfficiencyOnly) / 2.0;
+                        }
+                        else
+                        {
+                            // Sadece üretim varsa (etkin süre 0), sadece üretim verimliliği
+                            productionEfficiencyPercent = productionEfficiencyOnly;
+                        }
+                    }
+                    else
+                    {
+                        // Üretim yoksa, üretim verimliliği 0 olmalı (süre verimliliği değil)
+                        productionEfficiencyPercent = 0.0;
+                    }
+                }
+                else
+                {
+                    // VARDIYA YOKSA: Toplam Periyot Süresi Bazlı
+                    var totalPeriodHours = (end - start).TotalHours;
+                    
+                    if (totalPeriodHours > 0 && effectiveHoursForEfficiency > 0)
+                    {
+                        // Süre verimliliği: Periyot bazlı
+                        timeEfficiencyPercent = (effectiveHoursForEfficiency / totalPeriodHours) * 100.0;
+                    }
+                    else
+                    {
+                        timeEfficiencyPercent = 0.0;
+                    }
+                    
+                    // Üretim verimliliği: Hem süre hem üretim faktörlerinin ortalaması
+                    if (targetProduction > 0 && productionCount > 0)
+                    {
+                        if (effectiveHoursForEfficiency > 0)
+                        {
+                            // Hem süre hem üretim varsa ortalama al
+                            productionEfficiencyPercent = (timeEfficiencyPercent + productionEfficiencyOnly) / 2.0;
+                        }
+                        else
+                        {
+                            // Sadece üretim varsa (etkin süre 0), sadece üretim verimliliği
+                            productionEfficiencyPercent = productionEfficiencyOnly;
+                        }
+                    }
+                    else
+                    {
+                        // Üretim yoksa, üretim verimliliği 0 olmalı (süre verimliliği değil)
+                        productionEfficiencyPercent = 0.0;
+                    }
+                }
+                
+                // Yuvarla
+                timeEfficiencyPercent = Math.Round(timeEfficiencyPercent, 1);
+                productionEfficiencyPercent = Math.Round(productionEfficiencyPercent, 1);
+                
+                // EfficiencyPercent: Üretim varsa üretim verimliliği (süre + üretim ortalaması), yoksa süre verimliliği
+                double efficiencyPercent = (targetProduction > 0 && productionCount > 0) 
+                    ? productionEfficiencyPercent  // Üretim varsa: (süre + üretim) / 2
+                    : timeEfficiencyPercent;      // Üretim yoksa: sadece süre verimliliği
+                
+                var plannedProductionForEmployee = targetProduction;
+                var capacityUtilizationForEmployee = plannedProductionForEmployee > 0
+                    ? Math.Round(((double)productionCount / plannedProductionForEmployee) * 100.0, 1)
+                    : 0.0;
+
                 // Sadece veri olan çalışanları ekle (kart okutmuş/çalışmış olanlar)
-                if (totalWorkHours > 0 || personalBreakHours > 0 || productionCount > 0)
+                if (totalWorkHours > 0 || personalBreakHours > 0 || productionCount > 0 || eSessions.Count > 0)
                 {
+                    // Toplam mola süresini breakReasonDetails'deki dakika değerlerinin toplamından hesapla
+                    // Bu şekilde frontend'de gösterilen toplam, bireysel mola sürelerinin toplamıyla eşleşir
+                    var totalBreakMinutesFromDetails = breakReasonDetails.Sum(d => d.Minutes);
+                    var totalBreakHoursFromDetails = totalBreakMinutesFromDetails / 60.0;
+                    
+                    // Makine duruşu dakika değerlerini de breakReasonDetails'den hesapla (yuvarlama tutarlılığı için)
+                    var machineDowntimeMinutesFromDetails = machineDowntimeDetails.Sum(d => d.Minutes);
+                    var machineDowntimeHoursFromDetails = machineDowntimeMinutesFromDetails / 60.0;
+                    
+                    // Eğer breakReasonDetails boşsa, orijinal değerleri kullan
+                    var finalTotalBreakHours = breakReasonDetails.Count > 0 
+                        ? totalBreakHoursFromDetails 
+                        : totalBreakHoursForDisplay;
+                    
+                    var finalMachineDowntimeHours = machineDowntimeDetails.Count > 0
+                        ? machineDowntimeHoursFromDetails
+                        : machineDowntimeHoursRaw;
+                    
+                    var breakReasonStr = breakReasonDetails.Count > 0 
+                        ? string.Join("/", breakReasonDetails.Select(d => $"{d.Label}: {d.Minutes}dk"))
+                        : "-";
+                    Console.WriteLine($"[BreakDebug] DTO {emp.Name} -> {breakReasonStr}, TotalMinutes={totalBreakMinutesFromDetails}, MachineDownMinutes={machineDowntimeMinutesFromDetails}");
+
                     result.Add(new EmployeeEfficiencyDto
                     {
                         EmployeeId = emp.Id,
                         EmployeeName = emp.Name,
-                        TotalShiftHours = 0, // Vardiya süresi kaldırıldı - kafa karıştırıyor
+                        TotalShiftHours = Math.Round(totalShiftHours, 2), // Net vardiya süresi (mola çıkarılmış)
                         TotalWorkHours = Math.Round(totalWorkHours, 2),
-                        PersonalBreakHours = Math.Round(personalBreakHours, 2),
-                        MachineDowntimeHours = Math.Round(machineDowntimeHours, 2), // YENİ
-                        BreakReasons = employeeBreakReasons.Count > 0 ? string.Join("/", employeeBreakReasons) : "-",
+                        PersonalBreakHours = Math.Round(personalBreakHours, 2), // Sadece kişisel molalar (hesaplamalar için)
+                        TotalBreakHoursForDisplay = Math.Round(finalTotalBreakHours, 2), // Kişisel + makine duruşu (gösterim için)
+                        MachineDowntimeHours = Math.Round(finalMachineDowntimeHours, 2), // Makine duruşu (breakReasonDetails'den hesaplanmış, tutarlılık için)
+                        BreakReasons = breakReasonStr,
+                        BreakReasonDetails = breakReasonDetails,
                         EffectiveHours = Math.Round(effectiveHours, 2),
                         ProductionCount = productionCount,
                         ProductivityPerHour = productivityPerHour,
-                        EfficiencyPercent = efficiencyPercent
+                    EfficiencyPercent = efficiencyPercent, // Üretim varsa üretim verimliliği, yoksa süre verimliliği
+                        PlannedProduction = plannedProductionForEmployee,
+                    CapacityUtilizationPercent = capacityUtilizationForEmployee,
+                    PlannedProductionPerEmployee = Math.Round(plannedPerEmployee, 2),
+                    PerEmployeePerformancePercent = perEmployeePerformancePercent
                     });
                 }
             }
@@ -628,9 +1201,11 @@ namespace ProductivityAPI.Controllers
         public int TargetProduction { get; set; }
         public int ActualProduction { get; set; }
         public double EfficiencyPercent { get; set; }
+        public double CapacityUtilizationPercent { get; set; }
         public double OperatingHours { get; set; }
         public double BreakdownHours { get; set; }
         public double TopluMolaHours { get; set; } // EKLENDİ
+        public double TotalShiftHours { get; set; } // Net vardiya süresi (mola çıkarılmış)
         public int DistinctEmployees { get; set; } // Toplam çalışan (rapor tarihinde)
         public int ActiveEmployees { get; set; } // YENİ: Şu anda aktif çalışan
         public List<BreakdownDetailDto> BreakdownDetails { get; set; } = new();
@@ -643,12 +1218,24 @@ namespace ProductivityAPI.Controllers
         public double TotalShiftHours { get; set; }
         public double TotalWorkHours { get; set; }
         public double PersonalBreakHours { get; set; }
+        public double TotalBreakHoursForDisplay { get; set; }
         public double MachineDowntimeHours { get; set; } // YENİ: Makine duruşları
         public string BreakReasons { get; set; } = string.Empty;
+        public List<BreakReasonDetailDto> BreakReasonDetails { get; set; } = new();
         public double EffectiveHours { get; set; }
         public int ProductionCount { get; set; }
         public double ProductivityPerHour { get; set; }
-        public double EfficiencyPercent { get; set; }
+        public double EfficiencyPercent { get; set; } // Üretim varsa üretim verimliliği, yoksa süre verimliliği
+        public int PlannedProduction { get; set; }
+        public double CapacityUtilizationPercent { get; set; }
+        public double PlannedProductionPerEmployee { get; set; }
+        public double PerEmployeePerformancePercent { get; set; }
+    }
+
+    public class BreakReasonDetailDto
+    {
+        public string Label { get; set; } = string.Empty;
+        public double Minutes { get; set; }
     }
 }
 

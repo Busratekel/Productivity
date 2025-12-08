@@ -72,6 +72,7 @@ interface ProductionOrder {
   updatedAt?: string;
   progress: number;
   workSessionCount?: number;
+  currentEmployees?: number;
 }
 
 interface TailoringStation {
@@ -149,7 +150,7 @@ const AdminPanel: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'employees' | 'machines' | 'management' | 'reports' | 'reportCharts' | 'efficiency' | 'planning'>('employees');
   const [activeReportSubTab, setActiveReportSubTab] = useState<'daily' | 'performance' | 'machine-usage' | 'efficiency-analysis'>('daily');
   const [showReportSubMenu, setShowReportSubMenu] = useState(false);
-  const [activeReportChartSubTab, setActiveReportChartSubTab] = useState<'machine-charts' | 'employee-charts' | 'production-charts' | 'tailoring-charts' | 'packaging-charts'>('machine-charts');
+  const [activeReportChartSubTab, setActiveReportChartSubTab] = useState<'capacity-charts' | 'machine-charts' | 'employee-charts' | 'production-charts' | 'tailoring-charts' | 'packaging-charts'>('machine-charts');
   
   const [showReportChartSubMenu, setShowReportChartSubMenu] = useState(false);
   // Yönetim alt menü görünürlüğü
@@ -165,6 +166,8 @@ const AdminPanel: React.FC = () => {
   // Üretim Emirleri state'leri
   const [productionOrders, setProductionOrders] = useState<ProductionOrder[]>([]);
   const [orderFilter, setOrderFilter] = useState<'all' | 'Planned' | 'InProgress' | 'Completed'>('all');
+  const [orderStartDate, setOrderStartDate] = useState<string>('');
+  const [orderEndDate, setOrderEndDate] = useState<string>('');
   const [showOrderForm, setShowOrderForm] = useState(false);
   const [editingOrder, setEditingOrder] = useState<ProductionOrder | null>(null);
   const [viewingOrderDetail, setViewingOrderDetail] = useState<number | null>(null);
@@ -183,16 +186,28 @@ const AdminPanel: React.FC = () => {
   const [showShiftBreaksModal, setShowShiftBreaksModal] = useState(false);
   const [shiftBreaks, setShiftBreaks] = useState<ShiftBreakFE[]>([]);
   const [newBreak, setNewBreak] = useState<{ name: string; start: string; end: string }>({ name: '', start: '12:00', end: '13:00' });
+  
+  // Mola yönetimi state'leri
+  const [allShiftBreaks, setAllShiftBreaks] = useState<ShiftBreakFE[]>([]);
+  const [editingBreak, setEditingBreak] = useState<ShiftBreakFE | null>(null);
+  const [newBreakForTable, setNewBreakForTable] = useState<{ shiftId: number | null; name: string; start: string; end: string }>({ shiftId: null, name: '', start: '12:00', end: '13:00' });
+  const [showNewBreakForm, setShowNewBreakForm] = useState(false);
+  const [editBreakRows, setEditBreakRows] = useState<Record<number, { name: string; start: string; end: string }>>({});
+  const [isSavingBreak, setIsSavingBreak] = useState(false);
 
   // Terzilik İstasyonları state'leri
   const [tailoringStations, setTailoringStations] = useState<TailoringStation[]>([]);
   const [showTailoringForm, setShowTailoringForm] = useState(false);
   const [editingTailoring, setEditingTailoring] = useState<TailoringStation | null>(null);
   const [tailoringFilter, setTailoringFilter] = useState<'all' | 'Planned' | 'InProgress' | 'Completed'>('all');
+  const [tailoringStartDate, setTailoringStartDate] = useState<string>('');
+  const [tailoringEndDate, setTailoringEndDate] = useState<string>('');
 
   // Paketleme İstasyonları state'leri
   const [packagingStations, setPackagingStations] = useState<PackagingStation[]>([]);
   const [packagingFilter, setPackagingFilter] = useState<'all' | 'Planned' | 'InProgress' | 'Completed'>('all');
+  const [packagingStartDate, setPackagingStartDate] = useState<string>('');
+  const [packagingEndDate, setPackagingEndDate] = useState<string>('');
   const [showPackagingForm, setShowPackagingForm] = useState(false);
   const [editingPackaging, setEditingPackaging] = useState<PackagingStation | null>(null);
 
@@ -217,13 +232,13 @@ const AdminPanel: React.FC = () => {
     return t;
   };
 
-  // API tarihlerini UTC varsayarak doğru parse et (Z yoksa ekle)
-   const parseApiDate = (val: any) => {
+  // API tarihlerini yerel saat olarak ele al
+  // Backend ISO stringleri timezone bilgisi olmadan gönderiyor; bu yüzden doğrudan parse et
+  const parseApiDate = (val: any) => {
     const s = typeof val === 'string' ? val : '';
     if (!s) return new Date();
-    const hasTZ = /Z$/i.test(s) || /[\+\-]\d{2}:?\d{2}$/.test(s);
-    return new Date(hasTZ ? s : (s + 'Z'));
-  }
+    return new Date(s);
+  };
 
   const formatDateTimeTR = (val: any) => {
     const d = parseApiDate(val);
@@ -243,6 +258,23 @@ const AdminPanel: React.FC = () => {
     const seconds = Math.floor((diff % (1000 * 60)) / 1000);
     return `${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
   };
+
+  const formatDurationFromMs = (diff: number) => {
+    if (!diff || diff <= 0) return '-';
+    const hours = Math.floor(diff / (1000 * 60 * 60));
+    const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
+    const seconds = Math.floor((diff % (1000 * 60)) / 1000);
+    return `${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}:${seconds
+      .toString()
+      .padStart(2, '0')}`;
+  };
+
+  const startOfToday = () => {
+    const d = new Date();
+    d.setHours(0, 0, 0, 0);
+    return d.getTime();
+  };
+  const todayStartTimestamp = startOfToday();
 
   useEffect(() => {
     const authStatus = localStorage.getItem('adminAuth');
@@ -273,17 +305,25 @@ const AdminPanel: React.FC = () => {
           activeClockInsRes.ok ? activeClockInsRes.json() : []
         ]);
 
-        // SADECE KART OKUTMUŞ ÇALIŞANLARI GÖSTER (ClockIn olanlar)
+        // Aktif WorkSession'ı olan veya ClockIn yapmış çalışanları göster
         const clockedInEmployeeIds = new Set(activeClockIns.map((ci: any) => ci.employeeId));
+        const activeSessionEmployeeIds = new Set(activeSessions.map((s: any) => s.employeeId ?? s.EmployeeId));
         const clockInMap = new Map(activeClockIns.map((ci: any) => [ci.employeeId, ci.clockInTime]));
+
+        const normalizeUtcString = (val?: string | null) => {
+          if (!val) return undefined;
+          const hasTZ = /Z$/i.test(val) || /[\+\-]\d{2}:?\d{2}$/.test(val);
+          return hasTZ ? val : `${val}Z`;
+        };
         
         const allEmployees: Employee[] = employeesAll
-          .filter((emp: any) => clockedInEmployeeIds.has(emp.id)) // Sadece ClockIn yapmış olanlar
+          .filter((emp: any) => clockedInEmployeeIds.has(emp.id) || activeSessionEmployeeIds.has(emp.id)) // ClockIn yapmış veya aktif WorkSession'ı olanlar
           .map((emp: any) => {
             const activeSession = activeSessions.find((s: any) => (s.employeeId ?? s.EmployeeId) === emp.id);
             const machineId = activeSession ? (activeSession.machineId ?? activeSession.MachineId) : undefined;
             const mac = machineId ? machinesAll.find((m: any) => m.id === machineId) : undefined;
-            const clockInTime = clockInMap.get(emp.id);
+            const rawClockIn = clockInMap.get(emp.id) as string | undefined;
+            const clockInTime = normalizeUtcString(rawClockIn);
             
             return {
               id: emp.id,
@@ -323,21 +363,21 @@ const AdminPanel: React.FC = () => {
     if (activeTab === 'planning' && planningSubTab === 'productionOrders') {
       loadProductionOrders();
     }
-  }, [activeTab, planningSubTab, orderFilter]);
+  }, [activeTab, planningSubTab, orderFilter, orderStartDate, orderEndDate]);
 
   // Terzilik istasyonlarını yükle
   useEffect(() => {
     if (activeTab === 'planning' && planningSubTab === 'tailoringStations') {
       loadTailoringStations();
     }
-  }, [activeTab, planningSubTab]);
+  }, [activeTab, planningSubTab, tailoringStartDate, tailoringEndDate]);
 
   // Paketleme istasyonlarını yükle
   useEffect(() => {
     if (activeTab === 'planning' && planningSubTab === 'packagingStations') {
       loadPackagingStations();
     }
-  }, [activeTab, planningSubTab]);
+  }, [activeTab, planningSubTab, packagingStartDate, packagingEndDate]);
 
   // Vardiya CRUD functions
   const loadShifts = async () => {
@@ -367,29 +407,20 @@ const AdminPanel: React.FC = () => {
     try {
       const res = await fetch(`http://localhost:7001/api/shiftbreaks/shift/${shiftId}`);
       if (res.ok) {
-        const data = await res.json();
-        const mapped: ShiftBreakFE[] = data.map((b: any) => ({
-          id: b.id,
-          shiftId: b.shiftId,
-          name: b.name,
-          startTime: b.startTime,
-          endTime: b.endTime,
-          durationHours: b.durationHours,
-          isActive: b.isActive
-        }));
-        setShiftBreaks(mapped);
+        const breaks: ShiftBreakFE[] = await res.json();
+        setShiftBreaks(breaks.map(b => ({
+          ...b,
+          startTime: fromApiTimeToHHMM(b.startTime) + ':00',
+          endTime: fromApiTimeToHHMM(b.endTime) + ':00'
+        })));
+      } else {
+        setShiftBreaks([]);
       }
     } catch (e) {
       console.error('Molalar yüklenemedi:', e);
+      setShiftBreaks([]);
     }
   };
-  
-  // Molalar modalı açıldığında molaları yükle
-  useEffect(() => {
-    if (showShiftBreaksModal && editingShift) {
-      loadShiftBreaks(editingShift.id);
-    }
-  }, [showShiftBreaksModal, editingShift]);
 
   const createShift = async () => {
     if (!newShift.name.trim()) { setError('Vardiya adı gerekli'); return; }
@@ -400,10 +431,7 @@ const AdminPanel: React.FC = () => {
         name: newShift.name.trim(),
         startTime: toApiTime(newShift.start),
         endTime: toApiTime(newShift.end),
-        description: newShift.description || '',
-        breakName: newBreak.name || null,
-        breakStartTime: newBreak.start ? newBreak.start + ':00' : null,
-        breakEndTime: newBreak.end ? newBreak.end + ':00' : null
+        description: newShift.description || ''
       };
       const res = await fetch('http://localhost:7001/api/shifts', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
@@ -411,7 +439,6 @@ const AdminPanel: React.FC = () => {
       if (res.ok) {
         setSuccess('Vardiya oluşturuldu');
         setNewShift({ name: '', start: '08:00', end: '16:00', description: '' });
-        setNewBreak({ name: '', start: '12:00', end: '13:00' });
         await loadShifts();
       } else {
         const msg = await res.text(); setError(`Vardiya oluşturma başarısız: ${msg}`);
@@ -423,13 +450,10 @@ const AdminPanel: React.FC = () => {
 
   const startEditShift = async (s: ShiftFE) => {
     setEditRows(prev => ({ ...prev, [s.id]: { name: s.name, start: fromApiTimeToHHMM(s.startTime), end: fromApiTimeToHHMM(s.endTime), description: s.description || '' } }));
-    // Vardiya molalarını yükle
-    await loadShiftBreaks(s.id);
   };
 
   const cancelEditShift = (id: number) => {
     setEditRows(prev => { const c = { ...prev }; delete c[id]; return c; });
-    setShiftBreaks([]);
   };
 
   const saveShift = async (id: number) => {
@@ -438,8 +462,14 @@ const AdminPanel: React.FC = () => {
     if (!row.name.trim() || !row.start || !row.end) { setError('Ad, başlangıç ve bitiş zorunlu'); return; }
     setIsSavingShift(true);
     try {
-      // isActive değişikliği ayrı toggledan gelir; burada sadece temel alanlar güncellenir
-      const body = { name: row.name.trim(), startTime: toApiTime(row.start), endTime: toApiTime(row.end), description: row.description || '', isActive: shifts.find(s => s.id === id)?.isActive ?? true };
+      // Vardiyayı güncelle
+      const body = { 
+        name: row.name.trim(), 
+        startTime: toApiTime(row.start), 
+        endTime: toApiTime(row.end), 
+        description: row.description || '', 
+        isActive: shifts.find(s => s.id === id)?.isActive ?? true
+      };
       const res = await fetch(`http://localhost:7001/api/shifts/${id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       if (res.ok) {
         setSuccess('Vardiya güncellendi');
@@ -470,10 +500,155 @@ const AdminPanel: React.FC = () => {
     }
   };
 
-  // Yönetim sekmesi görünür olduğunda vardiyaları yükle
+  // Mola yönetimi fonksiyonları
+  const loadAllShiftBreaks = async () => {
+    try {
+      // Önce vardiyaları yükle
+      const shiftsRes = await fetch('http://localhost:7001/api/shifts');
+      if (!shiftsRes.ok) {
+        setAllShiftBreaks([]);
+        return;
+      }
+      const shiftsData: any[] = await shiftsRes.json();
+      
+      // Tüm vardiyaları yükle ve her birinin molalarını al
+      const allBreaks: ShiftBreakFE[] = [];
+      for (const shift of shiftsData) {
+        const res = await fetch(`http://localhost:7001/api/shiftbreaks/shift/${shift.id}`);
+        if (res.ok) {
+          const breaks: ShiftBreakFE[] = await res.json();
+          allBreaks.push(...breaks.map(b => ({
+            id: b.id, // ID'yi açıkça kopyala
+            shiftId: b.shiftId,
+            name: b.name,
+            startTime: fromApiTimeToHHMM(b.startTime) + ':00',
+            endTime: fromApiTimeToHHMM(b.endTime) + ':00',
+            isActive: b.isActive ?? true
+          })));
+        }
+      }
+      setAllShiftBreaks(allBreaks);
+    } catch (e) {
+      console.error('Molalar yüklenemedi:', e);
+      setAllShiftBreaks([]);
+    }
+  };
+
+  const createShiftBreak = async () => {
+    if (!newBreakForTable.shiftId) { setError('Vardiya seçiniz'); return; }
+    if (!newBreakForTable.name.trim()) { setError('Mola adı gerekli'); return; }
+    if (!newBreakForTable.start || !newBreakForTable.end) { setError('Başlangıç ve bitiş saatleri gerekli'); return; }
+    setIsSavingBreak(true);
+    try {
+      const body = {
+        shiftId: newBreakForTable.shiftId,
+        name: newBreakForTable.name.trim(),
+        startTime: toApiTime(newBreakForTable.start),
+        endTime: toApiTime(newBreakForTable.end)
+      };
+      const res = await fetch('http://localhost:7001/api/shiftbreaks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      if (res.ok) {
+        setSuccess('Mola oluşturuldu');
+        setNewBreakForTable({ shiftId: null, name: '', start: '12:00', end: '13:00' });
+        setShowNewBreakForm(false);
+        await loadAllShiftBreaks();
+      } else {
+        const msg = await res.text();
+        setError(`Mola oluşturma başarısız: ${msg}`);
+      }
+    } catch (e) {
+      setError('Mola oluştururken hata oluştu');
+    } finally {
+      setIsSavingBreak(false);
+    }
+  };
+
+  const startEditBreak = (breakItem: ShiftBreakFE) => {
+    setEditBreakRows(prev => ({
+      ...prev,
+      [breakItem.id!]: {
+        name: breakItem.name,
+        start: fromApiTimeToHHMM(breakItem.startTime),
+        end: fromApiTimeToHHMM(breakItem.endTime)
+      }
+    }));
+  };
+
+  const cancelEditBreak = (id: number) => {
+    setEditBreakRows(prev => {
+      const c = { ...prev };
+      delete c[id];
+      return c;
+    });
+  };
+
+  const saveBreak = async (id: number) => {
+    const row = editBreakRows[id];
+    if (!row) return;
+    if (!row.name.trim() || !row.start || !row.end) {
+      setError('Ad, başlangıç ve bitiş zorunlu');
+      return;
+    }
+    setIsSavingBreak(true);
+    try {
+      const body = {
+        name: row.name.trim(),
+        startTime: toApiTime(row.start),
+        endTime: toApiTime(row.end)
+      };
+      const res = await fetch(`http://localhost:7001/api/shiftbreaks/${id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      if (res.ok) {
+        setSuccess('Mola güncellendi');
+        cancelEditBreak(id);
+        await loadAllShiftBreaks();
+      } else {
+        const msg = await res.text();
+        setError(`Güncelleme başarısız: ${msg}`);
+      }
+    } catch (e) {
+      setError('Mola güncellenirken hata');
+    } finally {
+      setIsSavingBreak(false);
+    }
+  };
+
+  const deleteShiftBreak = async (id: number | undefined) => {
+    if (!id) {
+      setError('Mola ID bulunamadı');
+      return;
+    }
+    if (!confirm('Bu molayı silmek istiyor musunuz?')) return;
+    try {
+      const res = await fetch(`http://localhost:7001/api/shiftbreaks/${id}`, { method: 'DELETE' });
+      if (res.ok) {
+        setSuccess('Mola silindi');
+        await loadAllShiftBreaks();
+      } else {
+        const errorText = await res.text();
+        console.error('Mola silme hatası:', errorText, 'ID:', id);
+        setError(`Silme başarısız: ${errorText}`);
+      }
+    } catch (e) {
+      console.error('Mola silme exception:', e, 'ID:', id);
+      setError('Mola silinirken hata');
+    }
+  };
+
+  // Yönetim sekmesi görünür olduğunda vardiyaları ve molaları yükle
   useEffect(() => {
-    if (activeTab === 'management') {
-      loadShifts();
+    if (activeTab === 'management' && managementSubTab === 'employee') {
+      loadShifts().then(() => {
+        // Vardiyalar yüklendikten sonra molaları yükle
+        loadAllShiftBreaks();
+      });
     }
   }, [activeTab, managementSubTab]);
 
@@ -719,14 +894,31 @@ const AdminPanel: React.FC = () => {
               const productGroup = activeSession?.productName || activeSession?.packagingType || '-';
               
               // Başlangıç ve bitiş zamanları
-              const startTime = employee.sessionStartTime || activeSession?.startTime;
+              const activeSessionStartRaw = activeSession
+                ? (activeSession.startTime ?? (activeSession as any).StartTime)
+                : undefined;
+              const startTime = employee.sessionStartTime || activeSessionStartRaw;
               const endTime = activeSession?.endTime;
               
-              // Çalışma süresi hesapla
-              const workDuration = startTime ? (
-                endTime ? formatDurationHHMMSS(startTime, endTime) : 
-                formatDurationHHMMSS(startTime, new Date().toISOString())
-              ) : '-';
+              const endedDurationMs = endedSessions
+                .filter((s: any) => (s.employeeId ?? s.EmployeeId) === employee.id)
+                .reduce((sum: number, session: any) => {
+                  const sessionAny = session as any;
+                  const stRaw = sessionAny.startTime ?? sessionAny.StartTime;
+                  const enRaw = sessionAny.endTime ?? sessionAny.EndTime;
+                  if (!stRaw || !enRaw) return sum;
+                  const startMs = parseApiDate(stRaw).getTime();
+                  if (startMs < todayStartTimestamp) return sum;
+                  const endMs = parseApiDate(enRaw).getTime();
+                  return sum + Math.max(0, endMs - startMs);
+                }, 0);
+
+              const activeDurationMs = activeSessionStartRaw && !endTime
+                ? Math.max(0, Date.now() - parseApiDate(activeSessionStartRaw).getTime())
+                : 0;
+
+              const totalDurationMs = endedDurationMs + activeDurationMs;
+              const workDuration = totalDurationMs > 0 ? formatDurationFromMs(totalDurationMs) : '-';
               
         return (
               <tr key={employee.id}>
@@ -975,25 +1167,32 @@ const AdminPanel: React.FC = () => {
               <thead>
                 <tr>
                   <th>Makine</th>
+                  <th>Vardiya Süresi (Net)</th>
                   <th>Hedef Üretim</th>
                   <th>Gerçek Üretim</th>
                   <th>Çalışma Saati</th>
                   <th>Duruş Süresi</th>
                   <th>Toplam Çalışan</th>
                   <th>Aktif Çalışan</th>
+                  <th>Kapasite Kullanımı %</th>
                   <th>Verimlilik %</th>
                 </tr>
               </thead>
               <tbody>
                 {machineReport.map((r:any, idx:number) => {
+                  const fmtHM = (h:number) => { const hrs = Math.floor(h); const mins = Math.round((h - hrs) * 60); return hrs > 0 ? `${hrs} s ${mins} dk` : `${mins} dk`; };
+                  const shiftHours = Number(r.totalShiftHours || 0);
+                  const capacityPercent = Number(r.capacityUtilizationPercent ?? (r.targetProduction > 0 ? (r.actualProduction / r.targetProduction) * 100 : 0));
                   const cells = [
                     <td key="n">{r.machineName}</td>,
+                    <td key="sh">{shiftHours > 0 ? fmtHM(shiftHours) : '-'}</td>,
                     <td key="tp">{r.targetProduction}</td>,
                     <td key="ap">{r.actualProduction}</td>,
                     <td key="op">{(() => {const h=Math.floor(r.operatingHours);const m=Math.round((r.operatingHours-h)*60);return h>0?`${h} saat ${m} dk`:`${m} dk`;})()}</td>,
                     <td key="bd">{(() => {const h=Math.floor(r.breakdownHours);const m=Math.round((r.breakdownHours-h)*60);return h>0?`${h} saat ${m} dk`:`${m} dk`;})()}</td>,
                     <td key="de">{r.distinctEmployees}</td>,
                     <td key="ae">{r.activeEmployees || 0}</td>,
+                    <td key="cap">{r.targetProduction > 0 ? `${capacityPercent.toFixed(1)}%` : '-'}</td>,
                     <td key="ef">{r.efficiencyPercent}%</td>
                   ];
                   return <tr key={idx}>{cells}</tr>;
@@ -1015,9 +1214,7 @@ const AdminPanel: React.FC = () => {
             <input type="date" className="form-input" value={reportStart} onChange={(e)=>setReportStart(e.target.value)} />
             <input type="date" className="form-input" value={reportEnd} onChange={(e)=>setReportEnd(e.target.value)} />
             <button className="btn btn-primary" onClick={fetchReports}>Raporu Getir</button>
-            {typeof activeShiftHours === 'number' && (
-              <span style={{ marginLeft: '0.75rem', color: '#666' }}>Vardiya Süresi (toplam): <strong>{activeShiftHours}</strong> saat</span>
-            )}
+            
           </div>
 
           <div className="table-container">
@@ -1025,30 +1222,44 @@ const AdminPanel: React.FC = () => {
               <thead>
                 <tr>
                   <th>Çalışan</th>
+                  <th>Vardiya Süresi (Net)</th>
                   <th>Toplam Çalışma Süresi</th>
                   <th>Toplam Mola Süresi</th>
                   <th>Mola Sebebi</th>
                   <th>Etkin Süre</th>
-                  <th>Üretim</th>
+                  <th>Üretim Adedi</th>
                   <th>Verimlilik %</th>
                 </tr>
               </thead>
               <tbody>
                 {employeeReport.map((r:any, idx:number) => {
                   const total = Number(r.totalWorkHours || 0);
-                  const pb = Number(r.personalBreakHours || 0);
-                  // Etkin süre = Backend'den gelen effectiveHours veya hesaplanan
+                  const pb = Number(r.totalBreakHoursForDisplay ?? r.personalBreakHours ?? 0);
+                  const shiftHours = Number(r.totalShiftHours || 0);
                   const effective = Number(r.effectiveHours || Math.max(0, total - pb));
                   const fmtHM = (h:number) => { const hrs = Math.floor(h); const mins = Math.round((h - hrs) * 60); return hrs > 0 ? `${hrs} s ${mins} dk` : `${mins} dk`; };
-        return (
+                  const breakDetails = Array.isArray(r.breakReasonDetails) ? r.breakReasonDetails : [];
+                  const breakText = breakDetails.length > 0
+                    ? breakDetails.map((item:any) => {
+                        const minutes = Math.round(Number(item.minutes) || 0);
+                        const label = item.label || 'Mola';
+                        return `${label}: ${minutes} dk`;
+                      }).join(', ')
+                    : (r.breakReasons || (pb > 0 ? `Kişisel/İhtiyaç: ${Math.round(pb * 60)} dk` : '-'));
+
+                  // Verimlilik: Backend'de zaten doğru hesaplanıyor (üretim varsa ortalaması, yoksa süre verimliliği)
+                  const efficiency = r.efficiencyPercent || 0;
+
+                  return (
                     <tr key={idx}>
                       <td>{r.employeeName}</td>
+                      <td>{shiftHours > 0 ? fmtHM(shiftHours) : '-'}</td>
                       <td>{fmtHM(total)}</td>
                       <td>{fmtHM(pb)}</td>
-                      <td>{r.breakReasons || (pb > 0 ? 'Kişisel/İhtiyaç' : '-')}</td>
+                      <td>{breakText}</td>
                       <td>{fmtHM(effective)}</td>
                       <td>{r.productionCount}</td>
-                      <td>{Number(r.efficiencyPercent || 0).toFixed(1)}%</td>
+                      <td>{Number(efficiency).toFixed(1)}%</td>
                     </tr>
                   );
                 })}
@@ -1248,7 +1459,12 @@ const AdminPanel: React.FC = () => {
   const loadProductionOrders = async () => {
     try {
       const status = orderFilter === 'all' ? '' : orderFilter;
-      const url = `${API_BASE_URL}/productionorders${status ? `?status=${status}` : ''}`;
+      const params = new URLSearchParams();
+      if (status) params.append('status', status);
+      if (orderStartDate) params.append('startDate', orderStartDate);
+      if (orderEndDate) params.append('endDate', orderEndDate);
+      const queryString = params.toString();
+      const url = `${API_BASE_URL}/productionorders${queryString ? `?${queryString}` : ''}`;
       const response = await fetch(url);
       if (!response.ok) throw new Error('Üretim emirleri yüklenemedi');
       const data = await response.json();
@@ -1369,7 +1585,12 @@ const AdminPanel: React.FC = () => {
   // Terzilik İstasyonları API fonksiyonları
   const loadTailoringStations = async () => {
     try {
-      const response = await fetch(`${API_BASE_URL}/tailoringstations`);
+      const params = new URLSearchParams();
+      if (tailoringStartDate) params.append('startDate', tailoringStartDate);
+      if (tailoringEndDate) params.append('endDate', tailoringEndDate);
+      const queryString = params.toString();
+      const url = `${API_BASE_URL}/tailoringstations${queryString ? `?${queryString}` : ''}`;
+      const response = await fetch(url);
       if (!response.ok) throw new Error('Terzilik istasyonları yüklenemedi');
       const data = await response.json();
       setTailoringStations(data);
@@ -1445,7 +1666,12 @@ const AdminPanel: React.FC = () => {
   // Paketleme İstasyonları API fonksiyonları
   const loadPackagingStations = async () => {
     try {
-      const response = await fetch(`${API_BASE_URL}/packagingstations`);
+      const params = new URLSearchParams();
+      if (packagingStartDate) params.append('startDate', packagingStartDate);
+      if (packagingEndDate) params.append('endDate', packagingEndDate);
+      const queryString = params.toString();
+      const url = `${API_BASE_URL}/packagingstations${queryString ? `?${queryString}` : ''}`;
+      const response = await fetch(url);
       if (!response.ok) throw new Error('Paketleme istasyonları yüklenemedi');
       const data = await response.json();
       setPackagingStations(data);
@@ -1578,17 +1804,18 @@ const AdminPanel: React.FC = () => {
         </div>
 
         {/* Filtre */}
-        <div style={{ marginBottom: '20px' }}>
-          <button 
-            className={tailoringFilter === 'all' ? 'filter-btn active' : 'filter-btn'}
-            onClick={() => setTailoringFilter('all')}
-          >
-            Tümü
-          </button>
-          <button 
-            className={tailoringFilter === 'Planned' ? 'filter-btn active' : 'filter-btn'}
-            onClick={() => setTailoringFilter('Planned')}
-          >
+        <div style={{ marginBottom: '20px', display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+            <button 
+              className={tailoringFilter === 'all' ? 'filter-btn active' : 'filter-btn'}
+              onClick={() => setTailoringFilter('all')}
+            >
+              Tümü
+            </button>
+            <button 
+              className={tailoringFilter === 'Planned' ? 'filter-btn active' : 'filter-btn'}
+              onClick={() => setTailoringFilter('Planned')}
+            >
             📅 Planlanan
           </button>
           <button 
@@ -1603,6 +1830,26 @@ const AdminPanel: React.FC = () => {
           >
             ✅ Tamamlanan
           </button>
+          </div>
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginLeft: 'auto' }}>
+            <input 
+              type="date" 
+              className="form-input" 
+              value={tailoringStartDate} 
+              onChange={(e) => setTailoringStartDate(e.target.value)}
+              style={{ width: '140px', padding: '6px 8px', fontSize: '13px' }}
+              placeholder="Başlangıç Tarihi"
+            />
+            <span style={{ color: '#666' }}>-</span>
+            <input 
+              type="date" 
+              className="form-input" 
+              value={tailoringEndDate} 
+              onChange={(e) => setTailoringEndDate(e.target.value)}
+              style={{ width: '140px', padding: '6px 8px', fontSize: '13px' }}
+              placeholder="Bitiş Tarihi"
+            />
+          </div>
         </div>
 
         {/* İstasyonlar Listesi */}
@@ -1702,31 +1949,52 @@ const AdminPanel: React.FC = () => {
         </div>
 
         {/* Filtre */}
-        <div style={{ marginBottom: '20px' }}>
-          <button 
-            className={packagingFilter === 'all' ? 'filter-btn active' : 'filter-btn'}
-            onClick={() => setPackagingFilter('all')}
-          >
-            Tümü
-          </button>
-          <button 
-            className={packagingFilter === 'Planned' ? 'filter-btn active' : 'filter-btn'}
-            onClick={() => setPackagingFilter('Planned')}
-          >
-            📅 Planlanan
-          </button>
-          <button 
-            className={packagingFilter === 'InProgress' ? 'filter-btn active' : 'filter-btn'}
-            onClick={() => setPackagingFilter('InProgress')}
-          >
-            ⚙️ Devam Eden
-          </button>
-          <button 
-            className={packagingFilter === 'Completed' ? 'filter-btn active' : 'filter-btn'}
-            onClick={() => setPackagingFilter('Completed')}
-          >
-            ✅ Tamamlanan
-          </button>
+        <div style={{ marginBottom: '20px', display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+            <button 
+              className={packagingFilter === 'all' ? 'filter-btn active' : 'filter-btn'}
+              onClick={() => setPackagingFilter('all')}
+            >
+              Tümü
+            </button>
+            <button 
+              className={packagingFilter === 'Planned' ? 'filter-btn active' : 'filter-btn'}
+              onClick={() => setPackagingFilter('Planned')}
+            >
+              📅 Planlanan
+            </button>
+            <button 
+              className={packagingFilter === 'InProgress' ? 'filter-btn active' : 'filter-btn'}
+              onClick={() => setPackagingFilter('InProgress')}
+            >
+              ⚙️ Devam Eden
+            </button>
+            <button 
+              className={packagingFilter === 'Completed' ? 'filter-btn active' : 'filter-btn'}
+              onClick={() => setPackagingFilter('Completed')}
+            >
+              ✅ Tamamlanan
+            </button>
+          </div>
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginLeft: 'auto' }}>
+            <input 
+              type="date" 
+              className="form-input" 
+              value={packagingStartDate} 
+              onChange={(e) => setPackagingStartDate(e.target.value)}
+              style={{ width: '140px', padding: '6px 8px', fontSize: '13px' }}
+              placeholder="Başlangıç Tarihi"
+            />
+            <span style={{ color: '#666' }}>-</span>
+            <input 
+              type="date" 
+              className="form-input" 
+              value={packagingEndDate} 
+              onChange={(e) => setPackagingEndDate(e.target.value)}
+              style={{ width: '140px', padding: '6px 8px', fontSize: '13px' }}
+              placeholder="Bitiş Tarihi"
+            />
+          </div>
         </div>
 
         {/* İstasyonlar Listesi */}
@@ -1819,31 +2087,52 @@ const AdminPanel: React.FC = () => {
       </div>
 
       {/* Filtre */}
-      <div style={{ marginBottom: '20px' }}>
-        <button 
-          className={orderFilter === 'all' ? 'filter-btn active' : 'filter-btn'}
-          onClick={() => setOrderFilter('all')}
-        >
-          Tümü
-        </button>
-        <button 
-          className={orderFilter === 'Planned' ? 'filter-btn active' : 'filter-btn'}
-          onClick={() => setOrderFilter('Planned')}
-        >
-          📅 Planlanan
-        </button>
-        <button 
-          className={orderFilter === 'InProgress' ? 'filter-btn active' : 'filter-btn'}
-          onClick={() => setOrderFilter('InProgress')}
-        >
-          ⚙️ Devam Eden
-        </button>
-        <button 
-          className={orderFilter === 'Completed' ? 'filter-btn active' : 'filter-btn'}
-          onClick={() => setOrderFilter('Completed')}
-        >
-          ✅ Tamamlanan
-        </button>
+      <div style={{ marginBottom: '20px', display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+          <button 
+            className={orderFilter === 'all' ? 'filter-btn active' : 'filter-btn'}
+            onClick={() => setOrderFilter('all')}
+          >
+            Tümü
+          </button>
+          <button 
+            className={orderFilter === 'Planned' ? 'filter-btn active' : 'filter-btn'}
+            onClick={() => setOrderFilter('Planned')}
+          >
+            📅 Planlanan
+          </button>
+          <button 
+            className={orderFilter === 'InProgress' ? 'filter-btn active' : 'filter-btn'}
+            onClick={() => setOrderFilter('InProgress')}
+          >
+            ⚙️ Devam Eden
+          </button>
+          <button 
+            className={orderFilter === 'Completed' ? 'filter-btn active' : 'filter-btn'}
+            onClick={() => setOrderFilter('Completed')}
+          >
+            ✅ Tamamlanan
+          </button>
+        </div>
+        <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginLeft: 'auto' }}>
+          <input 
+            type="date" 
+            className="form-input" 
+            value={orderStartDate} 
+            onChange={(e) => setOrderStartDate(e.target.value)}
+            style={{ width: '140px', padding: '6px 8px', fontSize: '13px' }}
+            placeholder="Başlangıç Tarihi"
+          />
+          <span style={{ color: '#666' }}>-</span>
+          <input 
+            type="date" 
+            className="form-input" 
+            value={orderEndDate} 
+            onChange={(e) => setOrderEndDate(e.target.value)}
+            style={{ width: '140px', padding: '6px 8px', fontSize: '13px' }}
+            placeholder="Bitiş Tarihi"
+          />
+        </div>
       </div>
 
       {/* Emir Formu Modal */}
@@ -1858,7 +2147,12 @@ const AdminPanel: React.FC = () => {
 
       {/* Emirler Listesi */}
       <div className="orders-grid">
-        {productionOrders.map(order => (
+        {productionOrders.map(order => {
+          const personnelUsagePercent = order.plannedEmployeeCount > 0
+            ? ((order.currentEmployees || 0) / order.plannedEmployeeCount) * 100
+            : 0;
+
+          return (
           <div key={order.id} className="order-card">
             <div className="order-header">
               <h3>{order.orderCode}</h3>
@@ -1877,6 +2171,7 @@ const AdminPanel: React.FC = () => {
                 <div className="progress-fill" style={{ width: `${Math.min(order.progress, 100)}%` }}></div>
               </div>
               <p><strong>Günlük Hedef:</strong> {order.dailyTargetQuantity} adet</p>
+              <p><strong>Personel Kullanımı:</strong> {order.currentEmployees || 0} / {order.plannedEmployeeCount} ({personnelUsagePercent.toFixed(0)}%)</p>
               <p><strong>Tarih Aralığı:</strong> {new Date(order.startDate).toLocaleDateString()} - {new Date(order.endDate).toLocaleDateString()}</p>
               {order.notes && <p className="order-notes">{order.notes}</p>}
             </div>
@@ -1902,7 +2197,8 @@ const AdminPanel: React.FC = () => {
               </button>
             </div>
           </div>
-        ))}
+        );
+        })}
       </div>
 
       {productionOrders.length === 0 && (
@@ -1944,6 +2240,14 @@ const AdminPanel: React.FC = () => {
                     <span className="detail-label">Oluşturan:</span>
                     <span className="detail-value">{orderDetail.createdBy || '-'}</span>
                   </div>
+                  <div className="detail-item">
+                    <span className="detail-label">Planlanan Personel:</span>
+                    <span className="detail-value">{orderDetail.plannedEmployeeCount}</span>
+                  </div>
+                  <div className="detail-item">
+                    <span className="detail-label">Güncel Personel:</span>
+                    <span className="detail-value">{orderDetail.currentEmployees || 0}</span>
+                  </div>
                 </div>
               </div>
 
@@ -1963,6 +2267,13 @@ const AdminPanel: React.FC = () => {
                     <div className="metric-value">{orderDetail.progress.toFixed(1)}%</div>
                     <div className="progress-bar">
                       <div className="progress-fill" style={{ width: `${Math.min(orderDetail.progress, 100)}%` }}></div>
+                    </div>
+                  </div>
+                  <div className="metric-card">
+                    <div className="metric-label">Personel Kullanımı</div>
+                    <div className="metric-value">
+                      {(orderDetail.currentEmployees || 0)} / {orderDetail.plannedEmployeeCount}{' '}
+                      ({orderDetail.plannedEmployeeCount > 0 ? (((orderDetail.currentEmployees || 0) / orderDetail.plannedEmployeeCount) * 100).toFixed(0) : 0}%)
                     </div>
                   </div>
                 </div>
@@ -2335,88 +2646,12 @@ const AdminPanel: React.FC = () => {
                           </>
                         ) : (
                           <>
-                            <button className="btn btn-sm btn-primary" onClick={() => { setEditingShift(s); setShowShiftBreaksModal(true); }}>Düzenle</button>
+                            <button className="btn btn-sm btn-primary" onClick={() => startEditShift(s)}>Düzenle</button>
                             <button className="btn btn-sm btn-danger" onClick={() => deleteShift(s.id)}>Sil</button>
                           </>
                         )}
                       </td>
                     </tr>
-                    {isEditing && (
-                      <tr key={`edit-${s.id}`}>
-                        <td colSpan={6} style={{ background: '#f8f9fa', padding: '1rem' }}>
-                          <div style={{ maxWidth: '800px' }}>
-                            <h4 style={{ fontSize: '0.95rem', marginBottom: '0.5rem' }}>🕐 Molalar</h4>
-                            <p style={{ fontSize: '0.8rem', color: '#666', marginBottom: '0.75rem' }}>
-                              Bu molalar vardiya süresinden çıkarılır.
-                            </p>
-                            
-                            {shiftBreaks.length > 0 && (
-                              <div style={{ marginBottom: '0.75rem' }}>
-                                {shiftBreaks.map((b, idx) => (
-                                  <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '6px', background: 'white', borderRadius: '4px', marginBottom: '4px', fontSize: '0.85rem' }}>
-                                    <span style={{ flex: 1, fontWeight: 500 }}>{b.name}</span>
-                                    <span style={{ color: '#666' }}>{b.startTime.substring(0,5)} - {b.endTime.substring(0,5)}</span>
-                                    <button className="btn btn-sm btn-danger" onClick={async () => {
-                                      if (b.id) {
-                                        await fetch(`http://localhost:7001/api/shiftbreaks/${b.id}`, { method: 'DELETE' });
-                                        loadShiftBreaks(s.id);
-                                      } else {
-                                        setShiftBreaks(shiftBreaks.filter((_, i) => i !== idx));
-                                      }
-                                    }} style={{ padding: '2px 8px', fontSize: '0.75rem' }}>Sil</button>
-                                  </div>
-                                ))}
-                              </div>
-                            )}
-                            
-                            <div style={{ display: 'flex', gap: '6px', alignItems: 'end' }}>
-                              <input
-                                type="text"
-                                placeholder="Mola Adı"
-                                value={newBreak.name}
-                                onChange={(e) => setNewBreak({ ...newBreak, name: e.target.value })}
-                                className="production-textbox"
-                                style={{ flex: 1, padding: '0.4rem 0.6rem', fontSize: '0.85rem' }}
-                              />
-                              <input
-                                type="time"
-                                value={newBreak.start}
-                                onChange={(e) => setNewBreak({ ...newBreak, start: e.target.value })}
-                                className="production-textbox"
-                                style={{ width: '100px', padding: '0.4rem 0.6rem', fontSize: '0.85rem' }}
-                              />
-                              <input
-                                type="time"
-                                value={newBreak.end}
-                                onChange={(e) => setNewBreak({ ...newBreak, end: e.target.value })}
-                                className="production-textbox"
-                                style={{ width: '100px', padding: '0.4rem 0.6rem', fontSize: '0.85rem' }}
-                              />
-                              <button className="btn btn-sm btn-info" onClick={async () => {
-                                if (!newBreak.name || !newBreak.start || !newBreak.end) {
-                                  setError('Mola bilgilerini doldurun');
-                                  return;
-                                }
-                                await fetch('http://localhost:7001/api/shiftbreaks', {
-                                  method: 'POST',
-                                  headers: { 'Content-Type': 'application/json' },
-                                  body: JSON.stringify({
-                                    shiftId: s.id,
-                                    name: newBreak.name,
-                                    startTime: newBreak.start + ':00',
-                                    endTime: newBreak.end + ':00',
-                                    isActive: true
-                                  })
-                                });
-                                setNewBreak({ name: '', start: '12:00', end: '13:00' });
-                                loadShiftBreaks(s.id);
-                                setSuccess('Mola eklendi');
-                              }} style={{ padding: '0.4rem 0.8rem', fontSize: '0.85rem', whiteSpace: 'nowrap' }}>+ Ekle</button>
-                            </div>
-                          </div>
-                        </td>
-                      </tr>
-                    )}
                   </React.Fragment>
                   );
                 })}
@@ -2427,6 +2662,209 @@ const AdminPanel: React.FC = () => {
                 )}
               </tbody>
             </table>
+          </div>
+
+          {/* Mola Yönetimi Tablosu */}
+          <div style={{ marginTop: '2rem' }}>
+            <h3>🕐 Mola Yönetimi</h3>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '0.75rem' }}>
+              <button 
+                className="btn btn-sm btn-primary" 
+                onClick={() => {
+                  setNewBreakForTable({ shiftId: null, name: '', start: '12:00', end: '13:00' });
+                  setShowNewBreakForm(true);
+                }}
+              >
+                + Mola Ekle
+              </button>
+            </div>
+
+            {/* Yeni Mola Ekleme Formu */}
+            {showNewBreakForm && (
+              <div className="card" style={{ padding: '1rem', marginBottom: '1rem', background: '#f8f9fa' }}>
+                <h4 style={{ fontSize: '0.95rem', marginBottom: '0.75rem' }}>Yeni Mola Ekle</h4>
+                <div style={{ display: 'grid', gridTemplateColumns: '2fr 2fr 1fr 1fr auto', gap: '10px', alignItems: 'end' }}>
+                  <div>
+                    <label style={{ display: 'block', marginBottom: '5px', fontSize: '0.85rem', fontWeight: 500 }}>Vardiya</label>
+                    <select
+                      value={newBreakForTable.shiftId || ''}
+                      onChange={(e) => setNewBreakForTable({ ...newBreakForTable, shiftId: e.target.value ? Number(e.target.value) : null })}
+                      className="form-input"
+                      style={{ width: '100%', padding: '0.4rem 0.6rem', fontSize: '0.9rem' }}
+                    >
+                      <option value="">Vardiya Seçin</option>
+                      {shifts.map(s => (
+                        <option key={s.id} value={s.id}>{s.name} ({fromApiTimeToHHMM(s.startTime)} - {fromApiTimeToHHMM(s.endTime)})</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', marginBottom: '5px', fontSize: '0.85rem', fontWeight: 500 }}>Mola Adı</label>
+                    <input
+                      type="text"
+                      value={newBreakForTable.name}
+                      onChange={(e) => setNewBreakForTable({ ...newBreakForTable, name: e.target.value })}
+                      className="form-input"
+                      placeholder="Yemek Molası"
+                      style={{ width: '100%', padding: '0.4rem 0.6rem', fontSize: '0.9rem' }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', marginBottom: '5px', fontSize: '0.85rem', fontWeight: 500 }}>Başlangıç</label>
+                    <input
+                      type="time"
+                      value={newBreakForTable.start}
+                      onChange={(e) => setNewBreakForTable({ ...newBreakForTable, start: e.target.value })}
+                      className="form-input"
+                      style={{ width: '100%', padding: '0.4rem 0.6rem', fontSize: '0.9rem' }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', marginBottom: '5px', fontSize: '0.85rem', fontWeight: 500 }}>Bitiş</label>
+                    <input
+                      type="time"
+                      value={newBreakForTable.end}
+                      onChange={(e) => setNewBreakForTable({ ...newBreakForTable, end: e.target.value })}
+                      className="form-input"
+                      style={{ width: '100%', padding: '0.4rem 0.6rem', fontSize: '0.9rem' }}
+                    />
+                  </div>
+                  <div style={{ display: 'flex', gap: '5px' }}>
+                    <button
+                      className="btn btn-sm btn-primary"
+                      onClick={createShiftBreak}
+                      disabled={isSavingBreak}
+                    >
+                      Kaydet
+                    </button>
+                    <button
+                      className="btn btn-sm btn-secondary"
+                      onClick={() => {
+                        setNewBreakForTable({ shiftId: null, name: '', start: '12:00', end: '13:00' });
+                        setShowNewBreakForm(false);
+                      }}
+                    >
+                      İptal
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="table-container">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Vardiya</th>
+                    <th>Mola Adı</th>
+                    <th>Başlangıç</th>
+                    <th>Bitiş</th>
+                    <th>İşlemler</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {allShiftBreaks.map(breakItem => {
+                    const isEditing = !!editBreakRows[breakItem.id!];
+                    const row = editBreakRows[breakItem.id!];
+                    const shift = shifts.find(s => s.id === breakItem.shiftId);
+                    
+                    return (
+                      <tr key={breakItem.id}>
+                        <td>
+                          {shift ? (
+                            <strong>{shift.name}</strong>
+                          ) : (
+                            <span style={{ color: '#999' }}>Vardiya bulunamadı</span>
+                          )}
+                        </td>
+                        <td>
+                          {isEditing ? (
+                            <input
+                              type="text"
+                              value={row.name}
+                              onChange={(e) => setEditBreakRows(prev => ({ ...prev, [breakItem.id!]: { ...row, name: e.target.value } }))}
+                              className="production-textbox"
+                              style={{ width: '100%', padding: '0.4rem 0.6rem', fontSize: '0.9rem' }}
+                            />
+                          ) : (
+                            <strong>{breakItem.name}</strong>
+                          )}
+                        </td>
+                        <td>
+                          {isEditing ? (
+                            <input
+                              type="time"
+                              value={row.start}
+                              onChange={(e) => setEditBreakRows(prev => ({ ...prev, [breakItem.id!]: { ...row, start: e.target.value } }))}
+                              className="production-textbox"
+                              style={{ width: '100%', padding: '0.4rem 0.6rem', fontSize: '0.9rem' }}
+                            />
+                          ) : (
+                            fromApiTimeToHHMM(breakItem.startTime)
+                          )}
+                        </td>
+                        <td>
+                          {isEditing ? (
+                            <input
+                              type="time"
+                              value={row.end}
+                              onChange={(e) => setEditBreakRows(prev => ({ ...prev, [breakItem.id!]: { ...row, end: e.target.value } }))}
+                              className="production-textbox"
+                              style={{ width: '100%', padding: '0.4rem 0.6rem', fontSize: '0.9rem' }}
+                            />
+                          ) : (
+                            fromApiTimeToHHMM(breakItem.endTime)
+                          )}
+                        </td>
+                        <td>
+                          {isEditing ? (
+                            <>
+                              <button
+                                className="btn btn-sm btn-primary"
+                                onClick={() => saveBreak(breakItem.id!)}
+                                disabled={isSavingBreak}
+                                style={{ marginRight: '5px' }}
+                              >
+                                Kaydet
+                              </button>
+                              <button
+                                className="btn btn-sm btn-secondary"
+                                onClick={() => cancelEditBreak(breakItem.id!)}
+                              >
+                                Vazgeç
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                className="btn btn-sm btn-primary"
+                                onClick={() => startEditBreak(breakItem)}
+                                style={{ marginRight: '5px' }}
+                              >
+                                ✏️ Düzenle
+                              </button>
+                              <button
+                                className="btn btn-sm btn-danger"
+                                onClick={() => deleteShiftBreak(breakItem.id!)}
+                              >
+                                🗑️ Sil
+                              </button>
+                            </>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {allShiftBreaks.length === 0 && (
+                    <tr>
+                      <td colSpan={5} style={{ textAlign: 'center', color: '#6c757d' }}>
+                        Kayıtlı mola bulunamadı.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}
@@ -2444,7 +2882,432 @@ const AdminPanel: React.FC = () => {
   
 
   const renderReportChartsTab = () => {
-    // Alt menüye göre içerik render et
+    if (activeReportChartSubTab === 'capacity-charts') {
+      const formatDuration = (hours: number) => {
+        const totalMinutes = Math.max(0, Math.round(Number(hours || 0) * 60));
+        const hh = Math.floor(totalMinutes / 60);
+        const mm = totalMinutes % 60;
+        if (hh > 0) return `${hh} s ${mm} dk`;
+        return `${mm} dk`;
+      };
+      return (
+        <div className="admin-content-section">
+          <h2>📊 Kapasite & Performans</h2>
+          <div className="report-filters" style={{ marginTop: '8px', display: 'flex', gap: '8px', alignItems: 'center' }}>
+            <input type="date" className="form-input" value={reportStart} onChange={(e)=>setReportStart(e.target.value)} style={{ width: '140px', padding: '6px 8px', fontSize: '13px' }} />
+            <input type="date" className="form-input" value={reportEnd} onChange={(e)=>setReportEnd(e.target.value)} style={{ width: '140px', padding: '6px 8px', fontSize: '13px' }} />
+            <button className="btn btn-primary" onClick={fetchReports} style={{ padding: '6px 12px', fontSize: '13px' }}>Raporları Güncelle</button>
+          </div>
+
+          <div style={{ marginTop:'20px' }}>
+            <h3 style={{ fontSize:'18px', fontWeight:600, color:'#0f172a', marginBottom:'12px' }}>📈 Makine Kapasite & Doluluk</h3>
+            <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(320px, 1fr))', gap:'20px' }}>
+              <section style={{ background:'#fff', borderRadius:'12px', boxShadow:'0 2px 8px rgba(0,0,0,0.08)', padding:'20px' }}>
+                <div style={{ display:'flex', justifyContent:'space-between', alignItems:'flex-start', marginBottom:'12px' }}>
+                  <h4 style={{ margin:0 }}>⚙️ Kapasite Doluluk Oranları</h4>
+                  <span style={{ fontSize:'11px', color:'#64748b' }}>Etkin Süre / Planlanan Süre</span>
+                </div>
+                {machineReport && machineReport.length > 0 ? (
+                  <table className="data-table compact">
+                    <thead>
+                      <tr>
+                        <th>Makine</th>
+                        <th>Planlanan Süre</th>
+                        <th>Etkin Süre</th>
+                        <th>Doluluk %</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {machineReport
+                        .map((m:any) => {
+                          const shiftHours = Number(m.totalShiftHours ?? m.totalShiftHoursInRange ?? 0);
+                          const operating = Number(m.operatingHours ?? 0);
+                          const breakdown = Number(m.breakdownHours ?? 0);
+                          const effective = Math.max(0, operating - breakdown);
+                          const capacityPercent = shiftHours > 0 ? (effective / shiftHours) * 100 : 0;
+                          return {
+                            key: m.machineId || m.machineName,
+                            name: m.machineName,
+                            plannedTime: shiftHours,
+                            effectiveTime: effective,
+                            capacityPercent
+                          };
+                        })
+                        .filter(row => row.plannedTime > 0 || row.effectiveTime > 0)
+                        .sort((a,b)=> b.capacityPercent - a.capacityPercent)
+                        .slice(0,5)
+                        .map(row => (
+                          <tr key={row.key}>
+                            <td>{row.name}</td>
+                            <td>{row.plannedTime > 0 ? `${row.plannedTime.toFixed(1)} s` : '-'}</td>
+                            <td>{row.effectiveTime > 0 ? `${row.effectiveTime.toFixed(1)} s` : '-'}</td>
+                            <td>{row.plannedTime > 0 ? `${row.capacityPercent.toFixed(1)}%` : '-'}</td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                ) : (
+                  <div style={{ color:'#6b7280' }}>Makine verisi bulunamadı.</div>
+                )}
+                <p style={{ fontSize:'12px', color:'#6b7280', marginTop:'10px' }}>
+                  Doluluk % = (Etkin Üretim Süresi ÷ Planlanan Kapasite Süresi) × 100
+                </p>
+              </section>
+
+              <section style={{ background:'#fff', borderRadius:'12px', boxShadow:'0 2px 8px rgba(0,0,0,0.08)', padding:'20px' }}>
+                <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:'12px' }}>
+                  <h4 style={{ margin:0 }}>🏭 Makine Planlanan vs Gerçekleşen</h4>
+                  <small style={{ color:'#6b7280' }}>En yüksek 5 makine</small>
+                </div>
+                {machineReport && machineReport.length > 0 ? (
+                  <div style={{ display:'flex', flexDirection:'column', gap:'14px' }}>
+                    {machineReport
+                      .filter((m:any)=> Number(m.targetProduction || 0) > 0 || Number(m.actualProduction || 0) > 0)
+                      .sort((a:any,b:any)=> Number(b.capacityUtilizationPercent || 0) - Number(a.capacityUtilizationPercent || 0))
+                      .slice(0,5)
+                      .map((row:any) => {
+                        const planned = Number(row.targetProduction || 0);
+                        const actual = Number(row.actualProduction || 0);
+                        const cap = planned > 0 ? (actual / planned) * 100 : 0;
+                        const maxValue = Math.max(planned, actual, 1);
+                        return (
+                          <div key={row.machineId || row.machineName} style={{ border:'1px solid #e5e7eb', borderRadius:'10px', padding:'12px' }}>
+                            <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:'4px' }}>
+                              <div style={{ fontWeight:600 }}>{row.machineName}</div>
+                              <span style={{ fontSize:'12px', color: cap >= 100 ? '#15803d' : cap >= 80 ? '#d97706' : '#b91c1c' }}>
+                                %{cap.toFixed(1)}
+                              </span>
+                            </div>
+                            <div style={{ display:'grid', gridTemplateColumns:'repeat(2, minmax(0, 1fr))', gap:'6px', fontSize:'12px', color:'#6b7280', marginBottom:'6px' }}>
+                              <div>Hedef: <strong>{planned}</strong></div>
+                              <div>Gerçek: <strong>{actual}</strong></div>
+                            </div>
+                            <div style={{ position:'relative', height:'32px' }}>
+                              <div style={{ position:'absolute', inset:0, borderRadius:'6px', background:'#eef2ff' }}></div>
+                              <div style={{
+                                position:'absolute',
+                                left:0,
+                                top:0,
+                                bottom:0,
+                                width:`${(planned / maxValue) * 100}%`,
+                                borderRadius:'6px',
+                                background:'linear-gradient(90deg,#c7d2fe,#4338ca)'
+                              }}></div>
+                              <div style={{
+                                position:'absolute',
+                                left:0,
+                                top:0,
+                                bottom:0,
+                                width:`${(Math.min(actual, maxValue) / maxValue) * 100}%`,
+                                borderRadius:'6px',
+                                background: cap >= 100 ? 'linear-gradient(90deg,#34d399,#059669)'
+                                  : cap >= 80 ? 'linear-gradient(90deg,#fde68a,#f59e0b)'
+                                  : 'linear-gradient(90deg,#fecaca,#ef4444)',
+                                boxShadow:'0 1px 4px rgba(0,0,0,0.08)'
+                              }}></div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </div>
+                ) : (
+                  <div style={{ color:'#6b7280' }}>Makine verisi bulunamadı.</div>
+                )}
+              </section>
+            </div>
+          </div>
+
+          <div style={{ marginTop:'32px' }}>
+            <h3 style={{ fontSize:'18px', fontWeight:600, color:'#0f172a', marginBottom:'12px' }}>🎯 Üretim & Çalışan Hedefleri</h3>
+            <section style={{ background:'#fff', borderRadius:'12px', boxShadow:'0 2px 8px rgba(0,0,0,0.08)', padding:'20px' }}>
+              <h4 style={{ marginBottom:'12px' }}>Üretim Emri Verimliliği</h4>
+              {productionOrderChartData && productionOrderChartData.length > 0 ? (
+                <table className="data-table compact">
+                  <thead>
+                    <tr>
+                      <th>Üretim Emri</th>
+                      <th>Planlanan Üretim</th>
+                      <th>Gerçek Üretim</th>
+                      <th>Verimlilik %</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {productionOrderChartData
+                      .map(order => {
+                        const planned = Number(order.plannedQuantity ?? 0);
+                        const actual = Number(order.actualQuantity ?? 0);
+                        const efficiency = planned > 0 ? (actual / planned) * 100 : 0;
+                        return {
+                          key: order.id,
+                          label: `${order.orderCode} • ${order.productName}`,
+                          planned,
+                          actual,
+                          efficiency
+                        };
+                      })
+                      .filter(row => row.planned > 0 || row.actual > 0)
+                      .sort((a,b)=> b.efficiency - a.efficiency)
+                      .slice(0,5)
+                      .map(row => (
+                        <tr key={row.key}>
+                          <td>{row.label}</td>
+                          <td>{row.planned}</td>
+                          <td>{row.actual}</td>
+                          <td>{row.planned > 0 ? `${row.efficiency.toFixed(1)}%` : '-'}</td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              ) : (
+                <div style={{ color:'#6b7280' }}>Üretim verisi bulunamadı.</div>
+              )}
+            </section>
+          </div>
+
+          {(employeeReport && employeeReport.length > 0) || (productionOrderChartData && productionOrderChartData.length > 0) || (machineReport && machineReport.length > 0) ? (
+            <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(360px, 1fr))', gap:'24px', marginTop:'24px' }}>
+              {employeeReport && employeeReport.length > 0 && (
+                <section style={{ background:'#fff', borderRadius:'12px', boxShadow:'0 2px 10px rgba(0,0,0,0.08)', padding:'20px' }}>
+                  <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:'12px' }}>
+                    <h3 style={{ margin:0 }}>👥 Çalışan Bazlı Planlanan vs Gerçekleşen</h3>
+                    <small style={{ color:'#6b7280' }}>İlk 8 çalışan</small>
+                  </div>
+                  {(() => {
+                    const data = employeeReport
+                      .map((row:any) => {
+                        const plannedPerEmployee = Number(row.plannedProductionPerEmployee ?? 0);
+                        const fallbackPlan = plannedPerEmployee > 0
+                          ? plannedPerEmployee
+                          : Number(row.plannedProduction ?? row.targetProduction ?? 0);
+                        const actualValue = Number(row.productionCount ?? 0);
+                        const performance = fallbackPlan > 0 ? (actualValue / fallbackPlan) * 100 : 0;
+                        return {
+                          key: row.employeeId,
+                          name: row.employeeName,
+                          plannedValue: fallbackPlan,
+                          actualValue,
+                          performance
+                        };
+                      })
+                      .filter(row => row.plannedValue > 0 || row.actualValue > 0)
+                      .sort((a,b)=> b.performance - a.performance)
+                      .slice(0,8);
+                    if (data.length === 0) {
+                      return <div style={{ color:'#94a3b8' }}>Çalışan verisi bulunamadı.</div>;
+                    }
+                    const maxValue = Math.max(...data.map(row => Math.max(row.plannedValue, row.actualValue)), 1);
+                    return (
+                      <div style={{ display:'flex', flexDirection:'column', gap:'14px' }}>
+                        {data.map(row => (
+                          <div key={row.key} style={{ paddingBottom:'8px', borderBottom:'1px solid #e5e7eb' }}>
+                            <div style={{ display:'flex', justifyContent:'space-between', marginBottom:'4px', alignItems:'center' }}>
+                              <div style={{ fontWeight:600 }}>{row.name}</div>
+                              <div style={{ fontSize:'12px', color: row.performance >= 100 ? '#16a34a' : row.performance >= 80 ? '#d97706' : '#dc2626' }}>
+                                %{row.performance.toFixed(1)}
+                              </div>
+                            </div>
+                            <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(140px, 1fr))', gap:'6px', fontSize:'12px', color:'#6b7280', marginBottom:'6px' }}>
+                              <div>Planlanan Üretim Miktarı: <strong>{row.plannedValue}</strong></div>
+                              <div>Gerçekleşen Üretim Miktarı: <strong>{row.actualValue}</strong></div>
+                              <div>Hedefe Oran: <strong>{row.plannedValue > 0 ? `${row.performance.toFixed(1)}%` : '-'}</strong></div>
+                            </div>
+                            <div style={{ position:'relative', height:'40px' }}>
+                              <div style={{ position:'absolute', inset:0, borderRadius:'10px', background:'#e5e7eb' }}></div>
+                              <div style={{ position:'absolute', inset:'7px', borderRadius:'8px', background:'rgba(59,130,246,0.12)' }}></div>
+                              <div style={{
+                                position:'absolute',
+                                left:'7px',
+                                top:'7px',
+                                bottom:'7px',
+                                width:`${(row.plannedValue / maxValue) * 100}%`,
+                                borderRadius:'8px',
+                                background:'linear-gradient(90deg,#93c5fd,#3b82f6)'
+                              }}></div>
+                              <div style={{
+                                position:'absolute',
+                                left:'7px',
+                                top:'7px',
+                                bottom:'7px',
+                                width:`${(row.actualValue / maxValue) * 100}%`,
+                                borderRadius:'8px',
+                                background: row.performance >= 100 ? 'linear-gradient(90deg,#34d399,#059669)'
+                                  : row.performance >= 80 ? 'linear-gradient(90deg,#fbbf24,#f59e0b)'
+                                  : 'linear-gradient(90deg,#f87171,#ef4444)',
+                                boxShadow: row.performance >= 100 ? '0 2px 6px rgba(5,150,105,0.35)'
+                                  : row.performance >= 80 ? '0 2px 6px rgba(245,158,11,0.35)'
+                                  : '0 2px 6px rgba(239,68,68,0.35)'
+                              }}></div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })()}
+                </section>
+              )}
+
+              {employeeReport && employeeReport.length > 0 && (() => {
+                const donutData = employeeReport
+                  .map((row:any) => {
+                    const plannedPerEmployee = Number(row.plannedProductionPerEmployee ?? 0);
+                    const fallbackPlan = plannedPerEmployee > 0
+                      ? plannedPerEmployee
+                      : Number(row.plannedProduction ?? row.targetProduction ?? 0);
+                    const actualValue = Number(row.productionCount ?? 0);
+                    const performance = fallbackPlan > 0 ? (actualValue / fallbackPlan) * 100 : 0;
+                    return {
+                      key: row.employeeId,
+                      name: row.employeeName,
+                      plannedValue: fallbackPlan,
+                      actualValue,
+                      performance
+                    };
+                  })
+                  .filter(row => row.plannedValue > 0 || row.actualValue > 0)
+                  .sort((a,b)=> b.performance - a.performance)
+                  .slice(0,4);
+                if (donutData.length === 0) return null;
+                const radius = 42;
+                const circumference = 2 * Math.PI * radius;
+                return (
+                  <section style={{ background:'#fff', borderRadius:'12px', boxShadow:'0 2px 10px rgba(0,0,0,0.08)', padding:'20px' }}>
+                    <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:'12px' }}>
+                      <h3 style={{ margin:0 }}>🟢 Kişi Bazı Pasta Grafikleri</h3>
+                      <small style={{ color:'#6b7280' }}>Hedefe göre gerçekleşen</small>
+                    </div>
+                    <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(220px, 1fr))', gap:'16px' }}>
+                      {donutData.map((row, idx) => {
+                        const gradientId = `actualGradient-${row.key ?? idx}`;
+                        const total = Math.max(row.plannedValue, row.actualValue, 1);
+                        const actualPortion = Math.min(row.actualValue / total, 1);
+                        const dashOffset = circumference * (1 - actualPortion);
+                        const plannedLabel = row.plannedValue;
+                        const actualLabel = row.actualValue;
+                        return (
+                          <div key={row.key} style={{ border:'1px solid #e5e7eb', borderRadius:'12px', padding:'12px', display:'flex', flexDirection:'column', alignItems:'center', gap:'8px' }}>
+                            <div style={{ fontWeight:600 }}>{row.name}</div>
+                            <svg width="140" height="140" viewBox="0 0 140 140">
+                              <g transform="rotate(-90 70 70)">
+                                <circle cx="70" cy="70" r={radius} stroke="#e5e7eb" strokeWidth="12" fill="none" />
+                                <circle
+                                  cx="70"
+                                  cy="70"
+                                  r={radius}
+                                  stroke={`url(#${gradientId})`}
+                                  strokeWidth="12"
+                                  fill="none"
+                                  strokeDasharray={circumference}
+                                  strokeDashoffset={dashOffset}
+                                  strokeLinecap="round"
+                                />
+                              </g>
+                              <defs>
+                                <linearGradient id={gradientId} x1="0%" y1="0%" x2="100%" y2="0%">
+                                  <stop offset="0%" stopColor="#34d399" />
+                                  <stop offset="100%" stopColor="#059669" />
+                                </linearGradient>
+                              </defs>
+                              <text x="70" y="65" textAnchor="middle" fontSize="18" fontWeight="700">{`${row.performance.toFixed(0)}%`}</text>
+                              <text x="70" y="85" textAnchor="middle" fontSize="11" fill="#6b7280">Performans</text>
+                            </svg>
+                            <div style={{ fontSize:'12px', color:'#6b7280', display:'flex', flexDirection:'column', gap:'2px', textAlign:'center' }}>
+                              <span>Hedef: <strong>{plannedLabel}</strong></span>
+                              <span>Gerçekleşen: <strong>{actualLabel}</strong></span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                );
+              })()}
+
+              <section style={{ background:'#fff', borderRadius:'12px', boxShadow:'0 2px 10px rgba(0,0,0,0.08)', padding:'20px' }}>
+                <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:'12px' }}>
+                  <h3 style={{ margin:0 }}>👥 Sipariş Bazında Kişi Başı Üretim</h3>
+                  <small style={{ color:'#6b7280' }}>Planlanan vs Gerçekleşen</small>
+                </div>
+                {(() => {
+                  const data = (productionOrderChartData || [])
+                    .filter(order => order.plannedQuantity > 0 || order.actualQuantity > 0)
+                    .map(order => {
+                      const employeeCount = Math.max(order.plannedEmployeeCount || 0, 1);
+                      const plannedPerEmployee = order.plannedQuantity / employeeCount;
+                      const actualPerEmployee = order.actualQuantity / employeeCount;
+                      const performance = plannedPerEmployee > 0 ? (actualPerEmployee / plannedPerEmployee) * 100 : 0;
+                      return {
+                        key: order.id,
+                        label: `${order.orderCode} • ${order.productName}`,
+                        plannedQuantity: order.plannedQuantity,
+                        actualQuantity: order.actualQuantity,
+                        employeeCount,
+                        plannedPerEmployee,
+                        actualPerEmployee,
+                        performance
+                      };
+                    })
+                    .sort((a,b) => b.performance - a.performance)
+                    .slice(0,6);
+                  if (data.length === 0) {
+                    return <div style={{ color:'#94a3b8' }}>Sipariş verisi bulunamadı.</div>;
+                  }
+                  const maxValue = Math.max(...data.map(row => Math.max(row.plannedPerEmployee, row.actualPerEmployee)), 1);
+                  return (
+                    <div style={{ display:'flex', flexDirection:'column', gap:'14px' }}>
+                      {data.map(row => (
+                        <div key={row.key}>
+                          <div style={{ fontWeight:600, marginBottom:'4px' }}>{row.label}</div>
+                          <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(150px, 1fr))', gap:'8px', fontSize:'12px', color:'#6b7280', marginBottom:'6px' }}>
+                            <div>Planlanan Üretim Miktarı: <strong>{row.plannedQuantity}</strong></div>
+                            <div>Gerçek Üretim Miktarı: <strong>{row.actualQuantity}</strong></div>
+                            <div>Çalışan Sayısı: <strong>{row.employeeCount}</strong></div>
+                            <div>Kişi Başı Planlanan: <strong>{row.plannedPerEmployee.toFixed(1)}</strong></div>
+                            <div>Kişi Başı Gerçek: <strong>{row.actualPerEmployee.toFixed(1)}</strong></div>
+                            <div>Performans: <strong>{row.performance.toFixed(1)}%</strong></div>
+                          </div>
+                          <div style={{ position:'relative', height:'42px' }}>
+                            <div style={{ position:'absolute', inset:0, borderRadius:'10px', background:'#e5e7eb' }}></div>
+                            <div style={{ position:'absolute', inset:'8px', borderRadius:'8px', background:'rgba(59,130,246,0.12)' }}></div>
+                            <div style={{
+                              position:'absolute',
+                              left:'8px',
+                              top:'8px',
+                              bottom:'8px',
+                              width:`${(row.plannedPerEmployee / maxValue) * 100}%`,
+                              borderRadius:'8px',
+                              background:'linear-gradient(90deg,#93c5fd,#3b82f6)'
+                            }}></div>
+                            <div style={{
+                              position:'absolute',
+                              left:'8px',
+                              top:'8px',
+                              bottom:'8px',
+                              width:`${(row.actualPerEmployee / maxValue) * 100}%`,
+                              borderRadius:'8px',
+                              background: row.performance >= 100 ? 'linear-gradient(90deg,#34d399,#059669)'
+                                : row.performance >= 80 ? 'linear-gradient(90deg,#fbbf24,#f59e0b)'
+                                : 'linear-gradient(90deg,#f87171,#ef4444)',
+                              boxShadow: row.performance >= 100 ? '0 2px 6px rgba(5,150,105,0.35)'
+                                : row.performance >= 80 ? '0 2px 6px rgba(245,158,11,0.35)'
+                                : '0 2px 6px rgba(239,68,68,0.35)'
+                            }}></div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()}
+              </section>
+            </div>
+          ) : (
+            <div style={{ marginTop:'24px', textAlign:'center', color:'#94a3b8' }}>
+              Kapasite grafikleri için veri bulunamadı.
+            </div>
+          )}
+        </div>
+      );
+    }
+
     if (activeReportChartSubTab === 'production-charts') {
       return (
         <div className="admin-content-section">
@@ -2769,13 +3632,18 @@ const AdminPanel: React.FC = () => {
                 
                 const breakdownTotal = arizaHours + iplikHours + digerHours + tanimsizHours; // Toplu mola kaldırıldı
                 
-                // Vardiya saatleri - Backend'den gelen veya varsayılan
-                const totalShiftHours = (typeof activeShiftHours === 'number' && activeShiftHours > 0) ? activeShiftHours : 0;
-                // Boş süre = Vardiya - (Çalışma + Duruş)
-                // Eğer vardiya yoksa veya vardiya < toplam, boş süre 0
-                const idle = totalShiftHours > 0 ? Math.max(0, totalShiftHours - operatingHours - breakdownTotal) : 0;
+                // Vardiya saatleri - Backend'den gelen TotalShiftHours (net vardiya süresi - mola çıkarılmış)
+                const totalShiftHoursFromBackend = avg(list.map((r:any)=> Number(r.totalShiftHours || r.TotalShiftHours || 0)));
+                const totalShiftHours = totalShiftHoursFromBackend > 0 ? totalShiftHoursFromBackend : ((typeof activeShiftHours === 'number' && activeShiftHours > 0) ? activeShiftHours : 0);
                 
-                const sum = operatingHours + breakdownTotal + idle;
+                // Etkin Çalışma = operatingHours - breakdownHours (backend mantığıyla uyumlu)
+                const etkinCalisma = Math.max(0, operatingHours - breakdownTotal);
+                
+                // Boş süre = Vardiya - Etkin Çalışma
+                // Eğer vardiya yoksa, boş süre 0
+                const idle = totalShiftHours > 0 ? Math.max(0, totalShiftHours - etkinCalisma) : 0;
+                
+                const sum = etkinCalisma + breakdownTotal + idle; // Etkin çalışma + duruşlar + boş süre
                 const size = 240; const stroke = 22; const radius = (size - stroke) / 2;
                 
                 const fmtHM = (h:number) => { const hrs = Math.floor(h); const mins = Math.round((h - hrs) * 60); return hrs > 0 ? `${hrs} s ${mins} dk` : `${mins} dk`; };
@@ -2786,12 +3654,12 @@ const AdminPanel: React.FC = () => {
                 const iplikMin = Math.round((iplikHours || 0) * 60);
                 const digerMin = Math.round((digerHours || 0) * 60);
                 const tanimsizMin = ((tanimsizHours || 0) * 60);
-                const etkinCalismaMin = Math.round((operatingHours || 0) * 60);
+                const etkinCalismaMin = Math.round((etkinCalisma || 0) * 60); // Etkin çalışma = operatingHours - breakdownHours
 
                 // Vardiya toplamını dakika bazında belirle
-                const hasShift = typeof activeShiftHours === 'number' && !isNaN(Number(activeShiftHours)) && Number(activeShiftHours) > 0;
-                const totalShiftMinutes = hasShift ? Math.round(Number(activeShiftHours) * 60) : (etkinCalismaMin + arizaMin + iplikMin + digerMin + tanimsizMin);
-                const idleMin = Math.max(0, totalShiftMinutes - (etkinCalismaMin + arizaMin + iplikMin + digerMin + tanimsizMin));
+                const totalShiftMinutes = totalShiftHours > 0 ? Math.round(totalShiftHours * 60) : 0;
+                // Boş süre = Vardiya - (Etkin Çalışma + Tüm Duruşlar)
+                const idleMin = totalShiftMinutes > 0 ? Math.max(0, totalShiftMinutes - (etkinCalismaMin + arizaMin + iplikMin + digerMin + tanimsizMin)) : 0;
 
                 const fmtHMm = (min:number) => {
                   const total = Number(min||0);
@@ -2803,7 +3671,7 @@ const AdminPanel: React.FC = () => {
                 
                 const legendItems = [
                   { color: '#16a34a', label: 'Etkin Çalışma', value: etkinCalismaMin },
-                  { color: '#dc2626', label: 'Arıza', value: arizaMin },
+                  { color: '#ef4444', label: 'Arıza', value: arizaMin },
                   { color: '#8b5cf6', label: 'İplik Değişimi', value: iplikMin },
                   { color: '#64748b', label: 'Diğer', value: digerMin },
                   { color: '#fbbf24', label: 'Tanımsız Duruş', value: tanimsizMin },
@@ -2840,13 +3708,13 @@ const AdminPanel: React.FC = () => {
                             return <path key={`${color}-${startAngle}`} d={d} stroke={color} strokeWidth={stroke} fill="none" />;
                           };
                           
-                          const graphSum = operatingHours + breakdownTotal + idle;
+                          const graphSum = etkinCalisma + breakdownTotal + idle;
                           
                           if (graphSum <= 0) {
                             return <circle cx={size/2} cy={size/2} r={radius} stroke="#e5e7eb" strokeWidth={stroke} fill="none" />;
                           }
                           
-                          const opAngle = (operatingHours / graphSum) * 360;
+                          const opAngle = (etkinCalisma / graphSum) * 360;
                           const arizaAngle = (arizaHours / graphSum) * 360;
                           const iplikAngle = (iplikHours / graphSum) * 360;
                           const digerAngle = (digerHours / graphSum) * 360;
@@ -2861,7 +3729,7 @@ const AdminPanel: React.FC = () => {
                             currentAngle += opAngle;
                           }
                           if (arizaAngle > 0) {
-                            arcs.push({ start: currentAngle, end: currentAngle + arizaAngle, color: '#dc2626', label: 'Arıza', value: arizaMin });
+                            arcs.push({ start: currentAngle, end: currentAngle + arizaAngle, color: '#ef4444', label: 'Arıza', value: arizaMin });
                             currentAngle += arizaAngle;
                           }
                           if (iplikAngle > 0) {
@@ -2891,16 +3759,27 @@ const AdminPanel: React.FC = () => {
                       </svg>
                     </div>
                     <div style={{ display:'grid', gap:'8px', minWidth: 280 }}>
+                      {totalShiftHours > 0 && (
+                        <div style={{ display:'flex', alignItems:'center', gap:'8px', paddingBottom: '8px', borderBottom: '1px solid #e5e7eb' }}>
+                          <span style={{ width:16, height:16, background:'#6366f1', display:'inline-block', borderRadius:3 }}></span>
+                          <span style={{ fontSize: '18px', color:'#6366f1' }}>&rarr;</span>
+                          <span style={{ fontSize: '14px', fontWeight: '600' }}>Vardiya Süresi (Net): <strong>{fmtHM(totalShiftHours)}</strong></span>
+                        </div>
+                      )}
                       {legendItems.map((item, i) => (
-                        <div key={i} style={{ display:'flex', alignItems:'center', gap:'10px' }}>
+                        <div key={i} style={{ display:'flex', alignItems:'center', gap:'8px' }}>
                           <span style={{ width:16, height:16, background:item.color, display:'inline-block', borderRadius:3 }}></span>
+                          <span style={{ fontSize: '18px', color:item.color }}>&rarr;</span>
                           <span style={{ fontSize: '14px' }}>{item.label}: <strong>{fmtHMm(item.value as number)}</strong></span>
                         </div>
                       ))}
-                      <div style={{ display:'flex', alignItems:'center', gap:'10px', marginTop: '4px', paddingTop: '8px', borderTop: '1px solid #e5e7eb' }}>
-                        <span style={{ width:16, height:16, background:'#2563eb', display:'inline-block', borderRadius:3 }}></span>
-                        <span style={{ fontSize: '14px' }}>Toplam Çalışma: <strong>{fmtHMm(totalShiftMinutes)}</strong></span>
-                      </div>
+                      {totalShiftHours <= 0 && (
+                        <div style={{ display:'flex', alignItems:'center', gap:'8px', marginTop: '4px', paddingTop: '8px', borderTop: '1px solid #e5e7eb' }}>
+                          <span style={{ width:16, height:16, background:'#2563eb', display:'inline-block', borderRadius:3 }}></span>
+                          <span style={{ fontSize: '18px', color:'#2563eb' }}>&rarr;</span>
+                          <span style={{ fontSize: '14px' }}>Operating Hours: <strong>{fmtHM(operatingHours)}</strong></span>
+                        </div>
+                      )}
                     </div>
                     {/* Seçili makine için ham event listesi */}
                     {(() => {
@@ -3285,22 +4164,30 @@ const AdminPanel: React.FC = () => {
                 const list = pick ? [pick] : employeeReport;
                 const avg = (arr:number[]) => (arr.length ? arr.reduce((a,c)=> a+Number(c||0),0)/arr.length : 0);
                 const totalAvg = avg(list.map((r:any)=> Number(r.totalWorkHours || 0)));
-                const breakAvg = avg(list.map((r:any)=> Number(r.personalBreakHours || 0)));
+                // Tablo ile tutarlı olması için totalBreakHoursForDisplay kullan
+                const breakAvg = avg(list.map((r:any)=> Number(r.totalBreakHoursForDisplay ?? r.personalBreakHours ?? 0)));
                 const machineDownAvg = avg(list.map((r:any)=> Number(r.machineDowntimeHours || 0))); // YENİ
                 // Backend'den gelen effectiveHours kullan, yoksa hesapla
                 const effectiveFromBackend = avg(list.map((r:any)=> Number(r.effectiveHours || 0)));
                 const effective = effectiveFromBackend > 0 ? effectiveFromBackend : Math.max(0, totalAvg - breakAvg);
-                const shift = Number(activeShiftHours || 0);
-                const idle = shift > 0 ? Math.max(0, shift - totalAvg - breakAvg - machineDownAvg) : 0;
+                // Backend'den gelen totalShiftHours kullan (net vardiya süresi - mola çıkarılmış)
+                const shiftFromBackend = avg(list.map((r:any)=> Number(r.totalShiftHours || 0)));
+                const shift = shiftFromBackend > 0 ? shiftFromBackend : Number(activeShiftHours || 0);
+                
+                // Boş süre = Vardiya - (Etkin Süre + Mola + Makine Duruşu)
+                // NOT: effectiveHours backend'den geliyor ve makine duruşu etkin süreden çıkarılmış
+                // Dolayısıyla: Vardiya = Etkin + Mola + Makine Duruşu + Boş Süre
+                const idle = shift > 0 ? Math.max(0, shift - (effective + breakAvg + machineDownAvg)) : 0;
                 // Vardiya varsa tüm bileşenleri, yoksa çalışma + molalar + makine duruşu
                 // sum hesaplama: vardiya varsa vardiya süresi, yoksa toplam çalışma + molalar + makine duruşu
                 let sum = 0;
                 if (shift > 0) {
-                    // Vardiya varsa: effective + break + machineDown + idle = shift
-                    sum = Math.max(shift, effective + breakAvg + machineDownAvg + idle);
+                    // Vardiya varsa: toplam çalışma + idle = shift
+                    // Toplam çalışma içinde zaten etkin süre + molalar + makine duruşu var
+                    sum = shift;
                 } else {
-                    // Vardiya yoksa: toplam çalışma + molalar + makine duruşu
-                    sum = totalAvg + breakAvg + machineDownAvg;
+                    // Vardiya yoksa: toplam çalışma (içinde etkin + mola + makine duruşu var)
+                    sum = Math.max(totalAvg, effective + breakAvg + machineDownAvg);
                 }
                 // Eğer sum çok küçükse (0.01 saat = 36 saniye), minimum değer ver
                 if (sum < 0.01 && (totalAvg > 0 || breakAvg > 0 || machineDownAvg > 0 || effective > 0)) {
@@ -3363,7 +4250,7 @@ const AdminPanel: React.FC = () => {
                           const angles = [
                             { start: 0, end: effAngle, color: "#16a34a" },
                             { start: effAngle, end: effAngle + brkAngle, color: "#f59e0b" },
-                            { start: effAngle + brkAngle, end: effAngle + brkAngle + machineDownAngle, color: "#eab308" },
+                            { start: effAngle + brkAngle, end: effAngle + brkAngle + machineDownAngle, color: "#ef4444" },
                             { start: effAngle + brkAngle + machineDownAngle, end: effAngle + brkAngle + machineDownAngle + idleAngle, color: "#64748b" }
                           ];
                           
@@ -3382,11 +4269,40 @@ const AdminPanel: React.FC = () => {
                       </svg>
                     </div>
                     <div style={{ display:'grid', gap:'8px', minWidth: 280 }}>
-                      <div style={{ display:'flex', alignItems:'center', gap:'10px' }}><span style={{ width:16, height:16, background:'#16a34a', display:'inline-block', borderRadius:3 }}></span><span style={{ fontSize: '14px' }}>Etkin Süre: <strong>{fmtHM(effective)}</strong></span></div>
-                      <div style={{ display:'flex', alignItems:'center', gap:'10px' }}><span style={{ width:16, height:16, background:'#f59e0b', display:'inline-block', borderRadius:3 }}></span><span style={{ fontSize: '14px' }}>Mola Süresi: <strong>{fmtHM(breakAvg)}</strong></span></div>
-                      <div style={{ display:'flex', alignItems:'center', gap:'10px' }}><span style={{ width:16, height:16, background:'#eab308', display:'inline-block', borderRadius:3 }}></span><span style={{ fontSize: '14px' }}>Makine Duruşu: <strong>{fmtHM(machineDownAvg)}</strong></span></div>
-                      <div style={{ display:'flex', alignItems:'center', gap:'10px' }}><span style={{ width:16, height:16, background:'#64748b', display:'inline-block', borderRadius:3 }}></span><span style={{ fontSize: '14px' }}>Boş Süre (Vardiya): <strong>{fmtHM(idle)}</strong></span></div>
-                      <div style={{ display:'flex', alignItems:'center', gap:'10px' }}><span style={{ width:16, height:16, background:'#2563eb', display:'inline-block', borderRadius:3 }}></span><span style={{ fontSize: '14px' }}>Toplam Çalışma: <strong>{fmtHM(totalAvg)}</strong></span></div>
+                      {shift > 0 && (
+                        <div style={{ display:'flex', alignItems:'center', gap:'8px', paddingBottom: '8px', borderBottom: '1px solid #e5e7eb' }}>
+                          <span style={{ width:16, height:16, background:'#6366f1', display:'inline-block', borderRadius:3 }}></span>
+                          <span style={{ fontSize: '18px', color:'#6366f1' }}>&rarr;</span>
+                          <span style={{ fontSize: '14px', fontWeight: '600' }}>Vardiya Süresi (Net): <strong>{fmtHM(shift)}</strong></span>
+                        </div>
+                      )}
+                      <div style={{ display:'flex', alignItems:'center', gap:'8px' }}>
+                        <span style={{ width:16, height:16, background:'#16a34a', display:'inline-block', borderRadius:3 }}></span>
+                        <span style={{ fontSize: '18px', color:'#16a34a' }}>&rarr;</span>
+                        <span style={{ fontSize: '14px' }}>Etkin Süre: <strong>{fmtHM(effective)}</strong></span>
+                      </div>
+                      <div style={{ display:'flex', alignItems:'center', gap:'8px' }}>
+                        <span style={{ width:16, height:16, background:'#f59e0b', display:'inline-block', borderRadius:3 }}></span>
+                        <span style={{ fontSize: '18px', color:'#f59e0b' }}>&rarr;</span>
+                        <span style={{ fontSize: '14px' }}>Mola Süresi: <strong>{fmtHM(breakAvg)}</strong></span>
+                      </div>
+                      <div style={{ display:'flex', alignItems:'center', gap:'8px' }}>
+                        <span style={{ width:16, height:16, background:'#ef4444', display:'inline-block', borderRadius:3 }}></span>
+                        <span style={{ fontSize: '18px', color:'#ef4444' }}>&rarr;</span>
+                        <span style={{ fontSize: '14px' }}>Makine Duruşu: <strong>{fmtHM(machineDownAvg)}</strong></span>
+                      </div>
+                      {shift > 0 && (
+                        <div style={{ display:'flex', alignItems:'center', gap:'8px' }}>
+                          <span style={{ width:16, height:16, background:'#64748b', display:'inline-block', borderRadius:3 }}></span>
+                          <span style={{ fontSize: '18px', color:'#64748b' }}>&rarr;</span>
+                          <span style={{ fontSize: '14px' }}>Boş Süre (Vardiya): <strong>{fmtHM(idle)}</strong></span>
+                        </div>
+                      )}
+                      <div style={{ display:'flex', alignItems:'center', gap:'8px' }}>
+                        <span style={{ width:16, height:16, background:'#2563eb', display:'inline-block', borderRadius:3 }}></span>
+                        <span style={{ fontSize: '18px', color:'#2563eb' }}>&rarr;</span>
+                        <span style={{ fontSize: '14px' }}>Toplam Çalışma: <strong>{fmtHM(totalAvg)}</strong></span>
+                      </div>
                     </div>
                   </div>
                 );
@@ -3400,7 +4316,7 @@ const AdminPanel: React.FC = () => {
         </div>
       );
     }
-  }
+  };
 
   const renderPlanningTab = () => {
     switch (planningSubTab) {
@@ -3441,7 +4357,7 @@ const AdminPanel: React.FC = () => {
     <div className="admin-panel">
       {/* Vardiya Ekle/Düzenle Modal */}
       {showShiftBreaksModal && (
-        <div className="modal-overlay" onClick={() => { setShowShiftBreaksModal(false); setEditingShift(null); setNewBreak({ name: '', start: '12:00', end: '13:00' }); }}>
+        <div className="modal-overlay" onClick={() => { setShowShiftBreaksModal(false); setEditingShift(null); }}>
           <div className="modal-content" style={{ maxWidth: '600px' }} onClick={(e) => e.stopPropagation()}>
             <h3>{editingShift ? '✏️ Vardiya Düzenle' : '➕ Yeni Vardiya Ekle'}</h3>
             
@@ -3493,47 +4409,6 @@ const AdminPanel: React.FC = () => {
                 />
               </div>
               
-              <div style={{ background: '#f8f9fa', padding: '15px', borderRadius: '8px', marginBottom: '20px' }}>
-                <h4 style={{ marginBottom: '10px' }}>🕐 Mola Saatleri</h4>
-                <p style={{ fontSize: '13px', color: '#666', marginBottom: '10px' }}>
-                  Yemek molası, çay molası vb. Bu süre vardiya süresinden çıkarılır.
-                </p>
-                
-                <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr', gap: '10px' }}>
-                  <div>
-                    <label style={{ display: 'block', marginBottom: '5px', fontSize: '13px' }}>Mola Adı</label>
-                    <input
-                      type="text"
-                      value={newBreak.name}
-                      onChange={(e) => setNewBreak({...newBreak, name: e.target.value})}
-                      className="form-input"
-                      placeholder="Yemek Molası"
-                      style={{ fontSize: '13px' }}
-                    />
-                  </div>
-                  <div>
-                    <label style={{ display: 'block', marginBottom: '5px', fontSize: '13px' }}>Başlangıç</label>
-                    <input
-                      type="time"
-                      value={newBreak.start}
-                      onChange={(e) => setNewBreak({...newBreak, start: e.target.value})}
-                      className="form-input"
-                      style={{ fontSize: '13px' }}
-                    />
-                  </div>
-                  <div>
-                    <label style={{ display: 'block', marginBottom: '5px', fontSize: '13px' }}>Bitiş</label>
-                    <input
-                      type="time"
-                      value={newBreak.end}
-                      onChange={(e) => setNewBreak({...newBreak, end: e.target.value})}
-                      className="form-input"
-                      style={{ fontSize: '13px' }}
-                    />
-                  </div>
-                </div>
-              </div>
-              
               <div style={{ display: 'flex', gap: '10px' }}>
                 <button 
                   className="btn btn-primary" 
@@ -3545,9 +4420,6 @@ const AdminPanel: React.FC = () => {
                         startTime: editingShift.startTime,
                         endTime: editingShift.endTime,
                         description: editingShift.description || '',
-                        breakName: newBreak.name || null,
-                        breakStartTime: newBreak.start ? newBreak.start + ':00' : null,
-                        breakEndTime: newBreak.end ? newBreak.end + ':00' : null,
                         isActive: editingShift.isActive
                       };
                       const res = await fetch(`http://localhost:7001/api/shifts/${editingShift.id}`, {
@@ -3575,7 +4447,7 @@ const AdminPanel: React.FC = () => {
                 </button>
                 <button 
                   className="btn btn-secondary" 
-                  onClick={() => { setShowShiftBreaksModal(false); setEditingShift(null); setNewBreak({ name: '', start: '12:00', end: '13:00' }); }}
+                  onClick={() => { setShowShiftBreaksModal(false); setEditingShift(null); }}
                   style={{ flex: 1 }}
                 >
                   İptal
@@ -3701,6 +4573,16 @@ const AdminPanel: React.FC = () => {
             </button>
             {showReportChartSubMenu && (
               <div className="submenu-nav">
+                <button 
+                  className={`submenu-nav-item ${activeReportChartSubTab === 'capacity-charts' ? 'active' : ''}`}
+                  onClick={() => { 
+                    setActiveTab('reportCharts'); 
+                    setActiveReportChartSubTab('capacity-charts');
+                    fetchReports(); // Verileri yükle
+                  }}
+                >
+                  📊 Kapasite & KPI
+                </button>
                 <button 
                   className={`submenu-nav-item ${activeReportChartSubTab === 'machine-charts' ? 'active' : ''}`}
                   onClick={() => { 

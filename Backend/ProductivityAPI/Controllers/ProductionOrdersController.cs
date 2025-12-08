@@ -41,47 +41,62 @@ namespace ProductivityAPI.Controllers
                 query = query.Where(po => po.MachineId == machineId.Value);
             }
 
-            // Tarih filtresi
-            if (startDate.HasValue)
+            // Tarih filtresi: Rapor aralığı ile kesişen emirleri al (StartDate <= endDate && EndDate >= startDate)
+            if (startDate.HasValue && endDate.HasValue)
             {
-                query = query.Where(po => po.StartDate >= startDate.Value || po.EndDate >= startDate.Value);
+                query = query.Where(po => po.StartDate <= endDate.Value && po.EndDate >= startDate.Value);
             }
-
-            if (endDate.HasValue)
+            else if (startDate.HasValue)
+            {
+                query = query.Where(po => po.EndDate >= startDate.Value);
+            }
+            else if (endDate.HasValue)
             {
                 query = query.Where(po => po.StartDate <= endDate.Value);
             }
 
+            var today = DateTime.Today;
+
             // YENİ: Eğer tarih filtresi yoksa, sadece tarih geçmemiş veya tamamlanmış emirleri göster
             if (!startDate.HasValue && !endDate.HasValue)
             {
-                var today = DateTime.Now.Date;
                 query = query.Where(po => po.Status == "Completed" || po.EndDate >= today);
             }
 
             var orders = await query.OrderByDescending(po => po.CreatedAt).ToListAsync();
 
-            return Ok(orders.Select(po => new ProductionOrderDto
+            return Ok(orders.Select(po =>
             {
-                Id = po.Id,
-                OrderCode = po.OrderCode,
-                ProductName = po.ProductName,
-                MachineId = po.MachineId,
-                MachineName = po.Machine?.Name ?? "",
-                PlannedQuantity = po.PlannedQuantity,
-                ActualQuantity = po.ActualQuantity,
-                DailyTargetQuantity = po.DailyTargetQuantity, // ✅ EKLENDI
-                StartDate = po.StartDate,
-                EndDate = po.EndDate,
-                ActualStartDate = po.ActualStartDate,
-                ActualEndDate = po.ActualEndDate,
-                Status = po.Status,
-                Notes = po.Notes,
-                CreatedBy = po.CreatedBy,
-                CreatedAt = po.CreatedAt,
-                UpdatedAt = po.UpdatedAt,
-                Progress = po.PlannedQuantity > 0 ? (double)po.ActualQuantity / po.PlannedQuantity * 100 : 0,
-                WorkSessionCount = po.WorkSessions.Count
+                var currentEmployees = po.WorkSessions
+                    .Where(ws => ws.ProductionOrderId == po.Id && ws.StartTime.Date >= today)
+                    .Select(ws => ws.EmployeeId)
+                    .Distinct()
+                    .Count();
+
+                return new ProductionOrderDto
+                {
+                    Id = po.Id,
+                    OrderCode = po.OrderCode,
+                    ProductName = po.ProductName,
+                    MachineId = po.MachineId,
+                    MachineName = po.Machine?.Name ?? "",
+                    PlannedQuantity = po.PlannedQuantity,
+                    PlannedEmployeeCount = po.PlannedEmployeeCount,
+                    ActualQuantity = po.ActualQuantity,
+                    DailyTargetQuantity = po.DailyTargetQuantity, // ✅ EKLENDI
+                    StartDate = po.StartDate,
+                    EndDate = po.EndDate,
+                    ActualStartDate = po.ActualStartDate,
+                    ActualEndDate = po.ActualEndDate,
+                    Status = po.Status,
+                    Notes = po.Notes,
+                    CreatedBy = po.CreatedBy,
+                    CreatedAt = po.CreatedAt,
+                    UpdatedAt = po.UpdatedAt,
+                    Progress = po.PlannedQuantity > 0 ? (double)po.ActualQuantity / po.PlannedQuantity * 100 : 0,
+                    WorkSessionCount = po.WorkSessions.Count,
+                    CurrentEmployees = currentEmployees
+                };
             }));
         }
 
@@ -155,6 +170,13 @@ namespace ProductivityAPI.Controllers
                     ? (DateTime.UtcNow - order.ActualStartDate.Value).TotalHours
                     : 0;
 
+            var today = DateTime.Today;
+            var currentEmployees = order.WorkSessions
+                .Where(ws => ws.ProductionOrderId == order.Id && ws.StartTime.Date >= today)
+                .Select(ws => ws.EmployeeId)
+                .Distinct()
+                .Count();
+
             return Ok(new ProductionOrderDetailDto
             {
                 Id = order.Id,
@@ -163,6 +185,7 @@ namespace ProductivityAPI.Controllers
                 MachineId = order.MachineId,
                 MachineName = order.Machine?.Name ?? "",
                 PlannedQuantity = order.PlannedQuantity,
+                PlannedEmployeeCount = order.PlannedEmployeeCount,
                 ActualQuantity = order.ActualQuantity,
                 DailyTargetQuantity = order.DailyTargetQuantity, // ✅ EKLENDI
                 StartDate = order.StartDate,
@@ -175,6 +198,7 @@ namespace ProductivityAPI.Controllers
                 CreatedAt = order.CreatedAt,
                 UpdatedAt = order.UpdatedAt,
                 Progress = order.PlannedQuantity > 0 ? (double)order.ActualQuantity / order.PlannedQuantity * 100 : 0,
+                CurrentEmployees = currentEmployees,
                 PlannedDurationHours = plannedDuration,
                 ActualDurationHours = actualDuration,
                 TotalWorkHours = totalWorkHours,
@@ -302,6 +326,7 @@ namespace ProductivityAPI.Controllers
         {
             var order = await _context.ProductionOrders
                 .Include(po => po.Machine)
+                .Include(po => po.WorkSessions)
                 .Where(po => po.MachineId == machineId && po.Status == "InProgress")
                 .OrderByDescending(po => po.ActualStartDate)
                 .FirstOrDefaultAsync();
@@ -311,6 +336,13 @@ namespace ProductivityAPI.Controllers
                 return Ok(null);
             }
 
+            var today = DateTime.Today;
+            var currentEmployees = order.WorkSessions
+                .Where(ws => ws.ProductionOrderId == order.Id && ws.StartTime.Date >= today)
+                .Select(ws => ws.EmployeeId)
+                .Distinct()
+                .Count();
+
             return Ok(new ProductionOrderDto
             {
                 Id = order.Id,
@@ -319,6 +351,7 @@ namespace ProductivityAPI.Controllers
                 MachineId = order.MachineId,
                 MachineName = order.Machine?.Name ?? "",
                 PlannedQuantity = order.PlannedQuantity,
+                PlannedEmployeeCount = order.PlannedEmployeeCount,
                 ActualQuantity = order.ActualQuantity,
                 DailyTargetQuantity = order.DailyTargetQuantity, // ✅ EKLENDI
                 StartDate = order.StartDate,
@@ -330,7 +363,9 @@ namespace ProductivityAPI.Controllers
                 CreatedBy = order.CreatedBy,
                 CreatedAt = order.CreatedAt,
                 UpdatedAt = order.UpdatedAt,
-                Progress = order.PlannedQuantity > 0 ? (double)order.ActualQuantity / order.PlannedQuantity * 100 : 0
+                Progress = order.PlannedQuantity > 0 ? (double)order.ActualQuantity / order.PlannedQuantity * 100 : 0,
+                CurrentEmployees = currentEmployees,
+                WorkSessionCount = order.WorkSessions.Count
             });
         }
     }
@@ -349,6 +384,7 @@ namespace ProductivityAPI.Controllers
         public int MachineId { get; set; }
         public string MachineName { get; set; } = string.Empty;
         public int PlannedQuantity { get; set; }
+        public int PlannedEmployeeCount { get; set; }
         public int ActualQuantity { get; set; }
         public int DailyTargetQuantity { get; set; } // ✅ EKLENDI
         public DateTime StartDate { get; set; }
@@ -362,6 +398,7 @@ namespace ProductivityAPI.Controllers
         public DateTime? UpdatedAt { get; set; }
         public double Progress { get; set; }
         public int WorkSessionCount { get; set; }
+        public int CurrentEmployees { get; set; }
     }
 
     public class ProductionOrderDetailDto : ProductionOrderDto

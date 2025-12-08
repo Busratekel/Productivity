@@ -19,17 +19,11 @@ namespace ProductivityAPI.Models
         [MaxLength(200)]
         public string? Description { get; set; }
         
-        // Mola bilgileri (opsiyonel)
-        [MaxLength(100)]
-        public string? BreakName { get; set; }
-        
-        public TimeOnly? BreakStartTime { get; set; }
-        
-        public TimeOnly? BreakEndTime { get; set; }
-        
         public bool IsActive { get; set; } = true;
         
         public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
         
+        // Navigation property
+        public virtual ICollection<ShiftBreak> ShiftBreaks { get; set; } = new List<ShiftBreak>();
     }
 }

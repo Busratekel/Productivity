@@ -470,16 +470,6 @@ namespace ProductivityAPI.Migrations
 
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
 
-                    b.Property<TimeOnly?>("BreakEndTime")
-                        .HasColumnType("time");
-
-                    b.Property<string>("BreakName")
-                        .HasMaxLength(100)
-                        .HasColumnType("nvarchar(100)");
-
-                    b.Property<TimeOnly?>("BreakStartTime")
-                        .HasColumnType("time");
-
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2");
 
@@ -504,6 +494,41 @@ namespace ProductivityAPI.Migrations
                     b.HasKey("Id");
 
                     b.ToTable("Shifts");
+                });
+
+            modelBuilder.Entity("ProductivityAPI.Models.ShiftBreak", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<TimeOnly>("EndTime")
+                        .HasColumnType("time");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<int>("ShiftId")
+                        .HasColumnType("int");
+
+                    b.Property<TimeOnly>("StartTime")
+                        .HasColumnType("time");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ShiftId");
+
+                    b.ToTable("ShiftBreaks");
                 });
 
             modelBuilder.Entity("ProductivityAPI.Models.TailoringStation", b =>
@@ -748,6 +773,17 @@ namespace ProductivityAPI.Migrations
                     b.Navigation("Machine");
                 });
 
+            modelBuilder.Entity("ProductivityAPI.Models.ShiftBreak", b =>
+                {
+                    b.HasOne("ProductivityAPI.Models.Shift", "Shift")
+                        .WithMany("ShiftBreaks")
+                        .HasForeignKey("ShiftId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Shift");
+                });
+
             modelBuilder.Entity("ProductivityAPI.Models.WorkSession", b =>
                 {
                     b.HasOne("ProductivityAPI.Models.Employee", "Employee")
@@ -830,6 +866,11 @@ namespace ProductivityAPI.Migrations
             modelBuilder.Entity("ProductivityAPI.Models.ProductionOrder", b =>
                 {
                     b.Navigation("WorkSessions");
+                });
+
+            modelBuilder.Entity("ProductivityAPI.Models.Shift", b =>
+                {
+                    b.Navigation("ShiftBreaks");
                 });
 
             modelBuilder.Entity("ProductivityAPI.Models.TailoringStation", b =>

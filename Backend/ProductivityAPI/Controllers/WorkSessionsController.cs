@@ -134,6 +134,29 @@ namespace ProductivityAPI.Controllers
             };
 
             _context.WorkSessions.Add(workSession);
+
+            if (request.ProductionOrderId.HasValue)
+            {
+                var productionOrder = await _context.ProductionOrders
+                    .FirstOrDefaultAsync(po => po.Id == request.ProductionOrderId.Value);
+
+                if (productionOrder != null)
+                {
+                    if (productionOrder.Status == "Planned")
+                    {
+                        productionOrder.Status = "InProgress";
+                        productionOrder.ActualStartDate ??= DateTime.Now;
+                    }
+                    else if (!productionOrder.ActualStartDate.HasValue)
+                    {
+                        productionOrder.ActualStartDate = DateTime.Now;
+                    }
+
+                    productionOrder.UpdatedAt = DateTime.Now;
+                    _context.ProductionOrders.Update(productionOrder);
+                }
+            }
+
             await _context.SaveChangesAsync();
 
             // SignalR ile bildirim gönder
@@ -185,7 +208,7 @@ namespace ProductivityAPI.Controllers
                     
                     // OTOMATİK TAMAMLAMA: Hedef gerçekleşirse otomatik olarak "Completed" yap
                     if (productionOrder.ActualQuantity >= productionOrder.PlannedQuantity 
-                        && productionOrder.Status == "InProgress")
+                        && productionOrder.Status != "Completed")
                     {
                         productionOrder.Status = "Completed";
                         productionOrder.ActualEndDate = DateTime.Now;

@@ -155,6 +155,7 @@
 /Users/busratekel/Desktop/Share/ProjectsofDoquHome/Productivity/Backend/ProductivityAPI/obj/Debug/net9.0/ProductivityAPI.csproj.CoreCompileInputs.cache
 /Users/busratekel/Desktop/Share/ProjectsofDoquHome/Productivity/Backend/ProductivityAPI/obj/Debug/net9.0/ProductivityAPI.MvcApplicationPartsAssemblyInfo.cs
 /Users/busratekel/Desktop/Share/ProjectsofDoquHome/Productivity/Backend/ProductivityAPI/obj/Debug/net9.0/ProductivityAPI.MvcApplicationPartsAssemblyInfo.cache
+/Users/busratekel/Desktop/Share/ProjectsofDoquHome/Productivity/Backend/ProductivityAPI/obj/Debug/net9.0/ProductivityAPI.sourcelink.json
 /Users/busratekel/Desktop/Share/ProjectsofDoquHome/Productivity/Backend/ProductivityAPI/obj/Debug/net9.0/scopedcss/bundle/ProductivityAPI.styles.css
 /Users/busratekel/Desktop/Share/ProjectsofDoquHome/Productivity/Backend/ProductivityAPI/obj/Debug/net9.0/staticwebassets.build.json
 /Users/busratekel/Desktop/Share/ProjectsofDoquHome/Productivity/Backend/ProductivityAPI/obj/Debug/net9.0/staticwebassets.development.json

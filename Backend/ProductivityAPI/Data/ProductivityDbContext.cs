@@ -20,6 +20,7 @@ namespace ProductivityAPI.Data
         public DbSet<Employee> Employees { get; set; }
         public DbSet<Machine> Machines { get; set; }
         public DbSet<Shift> Shifts { get; set; }
+        public DbSet<ShiftBreak> ShiftBreaks { get; set; }
         public DbSet<WorkSession> WorkSessions { get; set; }
         public DbSet<MachineSession> MachineSessions { get; set; } // YENİ: Makine çalışma seansları
         public DbSet<MachineEvent> MachineEvents { get; set; }
@@ -56,9 +57,22 @@ namespace ProductivityAPI.Data
             {
                 entity.HasKey(s => s.Id);
                 entity.Property(s => s.Name).IsRequired().HasMaxLength(100);
+                entity.HasMany(s => s.ShiftBreaks)
+                    .WithOne(sb => sb.Shift)
+                    .HasForeignKey(sb => sb.ShiftId)
+                    .OnDelete(DeleteBehavior.Cascade);
             });
             
-            // ShiftBreak tablosu kaldırıldı
+            // ShiftBreak configuration
+            modelBuilder.Entity<ShiftBreak>(entity =>
+            {
+                entity.HasKey(sb => sb.Id);
+                entity.Property(sb => sb.Name).IsRequired().HasMaxLength(100);
+                entity.HasOne(sb => sb.Shift)
+                    .WithMany(s => s.ShiftBreaks)
+                    .HasForeignKey(sb => sb.ShiftId)
+                    .OnDelete(DeleteBehavior.Cascade);
+            });
 
             // WorkSession configuration
             modelBuilder.Entity<WorkSession>(entity =>

@@ -26,13 +26,16 @@ public class PackagingStationsController : ControllerBase
     {
         var query = _context.PackagingStations.AsQueryable();
         
-        // Tarih filtresi
-        if (startDate.HasValue)
+        // Tarih filtresi: Rapor aralığı ile kesişen istasyonları al (StartDate <= endDate && EndDate >= startDate)
+        if (startDate.HasValue && endDate.HasValue)
         {
-            query = query.Where(ps => ps.StartDate >= startDate.Value || ps.EndDate >= startDate.Value);
+            query = query.Where(ps => ps.StartDate <= endDate.Value && ps.EndDate >= startDate.Value);
         }
-
-        if (endDate.HasValue)
+        else if (startDate.HasValue)
+        {
+            query = query.Where(ps => ps.EndDate >= startDate.Value);
+        }
+        else if (endDate.HasValue)
         {
             query = query.Where(ps => ps.StartDate <= endDate.Value);
         }
