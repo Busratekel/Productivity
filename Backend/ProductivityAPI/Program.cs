@@ -7,6 +7,9 @@ using System.Text.Json.Serialization;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// Revert the port back to 7001
+builder.WebHost.UseUrls("http://127.0.0.1:7001");
+
 // Add services to the container.
 builder.Services.AddControllers().AddJsonOptions(options =>
 {
@@ -40,6 +43,11 @@ builder.Services.AddCors(options =>
 });
 
 var app = builder.Build();
+
+app.UseCors(builder =>
+    builder.AllowAnyOrigin()
+           .AllowAnyMethod()
+           .AllowAnyHeader());
 
 // Configure the HTTP request pipeline.
 if (app.Environment.IsDevelopment())

@@ -277,6 +277,15 @@ const AdminPanel: React.FC = () => {
   const todayStartTimestamp = startOfToday();
 
   useEffect(() => {
+    const adminAuth = localStorage.getItem('adminAuth');
+    if (adminAuth !== 'true') {
+      navigate('/admin');
+    } else {
+      setIsAuthenticated(true);
+    }
+  }, [navigate]);
+
+  useEffect(() => {
     const authStatus = localStorage.getItem('adminAuth');
     if (authStatus === 'true') {
       setIsAuthenticated(true);
@@ -298,7 +307,12 @@ const AdminPanel: React.FC = () => {
           fetch('http://localhost:7001/api/worksessions/ended')
         ]);
 
-        if (!activeSessionsRes.ok || !employeesRes.ok || !machinesRes.ok) return;
+        if (!activeSessionsRes.ok) throw new Error('Aktif oturumlar yüklenemedi.');
+        if (!employeesRes.ok) throw new Error('Çalışan verileri yüklenemedi.');
+        if (!machinesRes.ok) throw new Error('Makine verileri yüklenemedi.');
+        if (!activeClockInsRes.ok) throw new Error('Aktif giriş yapan çalışan verileri yüklenemedi.');
+
+        setLoading(false); // Yüklenme durumunu sonlandır
 
         const [activeSessions, employeesAll, machinesAll, activeClockIns] = await Promise.all([
           activeSessionsRes.json(), employeesRes.json(), machinesRes.json(), 
@@ -669,75 +683,84 @@ const AdminPanel: React.FC = () => {
         fetch('http://localhost:7001/api/employeeclockins/active')
       ]);
 
-      if (employeesResponse.ok && machinesResponse.ok) {
-        const employeesData = await employeesResponse.json();
-        const machinesData = await machinesResponse.json();
-        const activeClockIns = activeClockInsResponse.ok ? await activeClockInsResponse.json() : [];
-        
-        // Aktif WorkSession'ları al
-        const activeSessionsResponse = await fetch('http://localhost:7001/api/worksessions/active');
-        const activeSessions = activeSessionsResponse.ok ? await activeSessionsResponse.json() : [];
+      if (!employeesResponse.ok) {
+        throw new Error('Çalışan verileri yüklenemedi.');
+      }
+      if (!machinesResponse.ok) {
+        throw new Error('Makine verileri yüklenemedi.');
+      }
+      if (!activeClockInsResponse.ok) {
+        throw new Error('Aktif giriş yapan çalışan verileri yüklenemedi.');
+      }
 
-        // Sonlanan WorkSession'ları al (son 7 gün)
-        const endDate = new Date();
-        const startDate = new Date();
-        startDate.setDate(startDate.getDate() - 7);
-        const endedSessionsResponse = await fetch(`http://localhost:7001/api/worksessions/ended?start=${startDate.toISOString()}&end=${endDate.toISOString()}`);
-        const endedSessions = endedSessionsResponse.ok ? await endedSessionsResponse.json() : [];
-        setEndedSessions(endedSessions);
+      const employeesData = await employeesResponse.json();
+      const machinesData = await machinesResponse.json();
+      const activeClockIns = await activeClockInsResponse.json();
+      
+      // Aktif WorkSession'ları al
+      const activeSessionsResponse = await fetch('http://localhost:7001/api/worksessions/active');
+      const activeSessions = activeSessionsResponse.ok ? await activeSessionsResponse.json() : [];
 
-        // SADECE KART OKUTMUŞ ÇALIŞANLARI GÖSTER (ClockIn olanlar)
-        const clockedInEmployeeIds = new Set(activeClockIns.map((ci: any) => ci.employeeId));
-        const clockInMap = new Map(activeClockIns.map((ci: any) => [ci.employeeId, ci.clockInTime]));
-        
-        const employeesWithStatus = employeesData
-          .filter((employee: any) => clockedInEmployeeIds.has(employee.id)) // Sadece ClockIn yapmış olanlar
-          .map((employee: any) => {
-            const activeSession = activeSessions.find((session: any) => session.employeeId === employee.id || session.EmployeeId === employee.id);
-            const activeMachineId = activeSession ? (activeSession.machineId ?? activeSession.MachineId) : undefined;
-            const activeMachine = activeMachineId ? machinesData.find((m: any) => m.id === activeMachineId) : undefined;
-            const clockInTime = clockInMap.get(employee.id);
+      // Sonlanan WorkSession'ları al (son 7 gün)
+      const endDate = new Date();
+      const startDate = new Date();
+      startDate.setDate(startDate.getDate() - 7);
+      const endedSessionsResponse = await fetch(`http://localhost:7001/api/worksessions/ended?start=${startDate.toISOString()}&end=${endDate.toISOString()}`);
+      const endedSessions = endedSessionsResponse.ok ? await endedSessionsResponse.json() : [];
+      setEndedSessions(endedSessions);
 
+      // SADECE KART OKUTMUŞ ÇALIŞANLARI GÖSTER (ClockIn olanlar)
+      const clockedInEmployeeIds = new Set(activeClockIns.map((ci: any) => ci.employeeId));
+      const clockInMap = new Map(activeClockIns.map((ci: any) => [ci.employeeId, ci.clockInTime]));
+      
+      const employeesWithStatus = employeesData
+        .filter((employee: any) => clockedInEmployeeIds.has(employee.id)) // Sadece ClockIn yapmış olanlar
+        .map((employee: any) => {
+          const activeSession = activeSessions.find((session: any) => session.employeeId === employee.id || session.EmployeeId === employee.id);
+          const activeMachineId = activeSession ? (activeSession.machineId ?? activeSession.MachineId) : undefined;
+          const activeMachine = activeMachineId ? machinesData.find((m: any) => m.id === activeMachineId) : undefined;
+          const clockInTime = clockInMap.get(employee.id);
+
+          return {
+            id: employee.id,
+            name: employee.name,
+            cardNumber: employee.cardNumber,
+            department: employee.department,
+            currentMachine: activeMachine ? activeMachine.name : undefined,
+            workStartTime: activeSession ? parseApiDate(activeSession.startTime ?? activeSession.StartTime).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }) : undefined,
+            workEndTime: activeSession ? undefined : undefined,
+            totalWorkTime: '00:00:00',
+            sessionStartTime: activeSession ? (activeSession.startTime ?? activeSession.StartTime) : undefined,
+            clockInTime: clockInTime, // Sabah kart okutma zamanı
+            isActive: !!activeSession // Aktif WorkSession varsa "Çalışıyor", yoksa "Boşta"
+          } as Employee;
+        });
+
+      // SADECE KART OKUTMUŞ ÇALIŞANLARI listele
+      setEmployees(employeesWithStatus);
+      // WorkSessions state'ini güncelle
+      setWorkSessions(activeSessions);
+      // Makine listesini PLC durumu ile zenginleştir
+      let enriched = machinesData as any[];
+      try {
+        const plcRes = await fetch('http://localhost:7001/api/plc/machines');
+        if (plcRes.ok) {
+          const plc = await plcRes.json();
+          enriched = machinesData.map((m: any) => {
+            const p = plc.find((x: any) => x.machineId === m.id);
             return {
-              id: employee.id,
-              name: employee.name,
-              cardNumber: employee.cardNumber,
-              department: employee.department,
-              currentMachine: activeMachine ? activeMachine.name : undefined,
-              workStartTime: activeSession ? parseApiDate(activeSession.startTime ?? activeSession.StartTime).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }) : undefined,
-              workEndTime: activeSession ? undefined : undefined,
-              totalWorkTime: '00:00:00',
-              sessionStartTime: activeSession ? (activeSession.startTime ?? activeSession.StartTime) : undefined,
-              clockInTime: clockInTime, // Sabah kart okutma zamanı
-              isActive: !!activeSession // Aktif WorkSession varsa "Çalışıyor", yoksa "Boşta"
-            } as Employee;
+              ...m,
+              isRunning: p ? p.isRunning : false,
+              isConnected: p ? p.isConnected : false
+            };
           });
-
-        // SADECE KART OKUTMUŞ ÇALIŞANLARI listele
-        setEmployees(employeesWithStatus);
-        // WorkSessions state'ini güncelle
-        setWorkSessions(activeSessions);
-        // Makine listesini PLC durumu ile zenginleştir
-        let enriched = machinesData as any[];
-        try {
-          const plcRes = await fetch('http://localhost:7001/api/plc/machines');
-          if (plcRes.ok) {
-            const plc = await plcRes.json();
-            enriched = machinesData.map((m: any) => {
-              const p = plc.find((x: any) => x.machineId === m.id);
-              return {
-                ...m,
-                isRunning: p ? p.isRunning : false,
-                isConnected: p ? p.isConnected : false
-              };
-            });
-          }
-        } catch { /* ignore */ }
-        setMachines(enriched as any);
-        // Günlük başlangıç/bitiş pencerelerini yükle
-      } 
-    } catch (err) {
-      setError('Veriler yüklenirken hata oluştu.');
+        }
+      } catch { /* ignore */ }
+      setMachines(enriched as any);
+      // Günlük başlangıç/bitiş pencerelerini yükle
+    } catch (error) {
+      setError('Veriler yüklenirken bir hata oluştu. Lütfen daha sonra tekrar deneyin.');
+      console.error('API çağrısı sırasında hata oluştu:', error);
     } finally {
       setLoading(false);
     }
@@ -4346,9 +4369,9 @@ const AdminPanel: React.FC = () => {
 
   if (loading) {
     return (
-      <div className="loading">
+      <div style={{ textAlign: 'center', marginTop: '20%' }}>
+        <h2>Veriler yükleniyor...</h2>
         <div className="spinner"></div>
-        <p>Veriler yükleniyor...</p>
       </div>
     );
   }

@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 
 interface AdminLoginProps {
   onLogin: (isAuthenticated: boolean) => void;
@@ -9,10 +10,13 @@ const AdminLogin: React.FC<AdminLoginProps> = ({ onLogin }) => {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const navigate = useNavigate();
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     
+    console.log('handleLogin fonksiyonu tetiklendi.');
+
     if (!username.trim() || !password.trim()) {
       setError('Kullanıcı adı ve şifre gereklidir.');
       return;
@@ -22,17 +26,26 @@ const AdminLogin: React.FC<AdminLoginProps> = ({ onLogin }) => {
     setError('');
 
     try {
-      // Basit şifre kontrolü - gerçek uygulamada API'den kontrol edilecek
-      if (username === 'admin' && password === 'admin123') {
-        // Başarılı giriş - localStorage'a kaydet
+      const response = await fetch('http://localhost:7001/api/auth/login', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ username, password }),
+      });
+
+      if (response.ok) {
+        const data = await response.json();
         localStorage.setItem('adminAuth', 'true');
-        localStorage.setItem('adminUser', username);
+        localStorage.setItem('adminUser', data.username);
         onLogin(true);
+        navigate('/admin'); // Kullanıcıyı admin paneline yönlendir
       } else {
         setError('Kullanıcı adı veya şifre hatalı!');
       }
     } catch (err) {
-      setError('Giriş yapılırken hata oluştu.');
+      setError('Giriş yapılırken bir hata oluştu.');
+      console.error('Giriş hatası:', err);
     } finally {
       setLoading(false);
     }
