@@ -1,0 +1,23 @@
+# .gitignore
+
+# Derleme çıktıları
+bin/
+obj/
+*.dll
+
+# Kullanıcıya özel dosyalar
+*.user
+*.suo
+*.vscode/
+
+# Geçici dosyalar
+*.log
+*.tmp
+*.bak
+
+# Node.js bağımlılıkları
+node_modules/
+
+# Çeşitli
+.DS_Store
+Thumbs.db
