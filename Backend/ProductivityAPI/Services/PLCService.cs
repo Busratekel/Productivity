@@ -24,7 +24,6 @@ namespace ProductivityAPI.Services
         private readonly ILogger<PLCService> _logger;
         private readonly IConfiguration _configuration;
         private readonly ProductivityDbContext _db;
-        private readonly HttpClient _httpClient;
         private bool _isConnected = false;
         private readonly bool _mockEnabled;
         private readonly int _pollingInterval;
@@ -68,11 +67,16 @@ namespace ProductivityAPI.Services
         }
 
         // PLC bağlantısını al veya yeni oluştur (singleton pattern)
-        private async Task<Plc?> GetOrCreatePlcConnectionAsync(string ipAddress, short rack, short slot)
+        private async Task<Plc?> GetOrCreatePlcConnectionAsync(string? ipAddress, short rack, short slot)
         {
             await _connectionLock.WaitAsync();
             try
             {
+                if (string.IsNullOrWhiteSpace(ipAddress))
+                {
+                    _logger.LogError("PLC bağlantısı için ipAddress null veya boş.");
+                    return null;
+                }
                 var key = $"{ipAddress}:{rack}:{slot}";
                 
                 if (_plcConnections.TryGetValue(key, out var existingPlc))
@@ -148,15 +152,12 @@ namespace ProductivityAPI.Services
 
                 var m = await _db.Machines.FindAsync(machineId);
                 if (m == null || string.IsNullOrWhiteSpace(m.PLCIpAddress)) return false;
-                
                 var rack = (short)(m.PLCRack ?? 0);
                 var slot = (short)(m.PLCSlot ?? 1);
                 var runBitAddr = m.PLCRunBitAddress ?? "DB1.DBX0.0";
-                
                 // Singleton bağlantı kullan
-                var plc = await GetOrCreatePlcConnectionAsync(m.PLCIpAddress!, rack, slot);
+                var plc = await GetOrCreatePlcConnectionAsync(m.PLCIpAddress, rack, slot);
                 if (plc == null) return false;
-                
                 var run = plc.Read(runBitAddr);
                 return run is bool b && b;
             }
@@ -266,7 +267,11 @@ namespace ProductivityAPI.Services
                 var machineNameAddr = m.PLCMachineNameAddress;
                 
                 // Singleton bağlantı kullan
-                var plc = await GetOrCreatePlcConnectionAsync(m.PLCIpAddress!, rack, slot);
+                var plc = await GetOrCreatePlcConnectionAsync(m.PLCIpAddress, rack, slot);
+                if (plc == null)
+                {
+                    return new MachineStatus { MachineId = machineId, IsRunning = false, IsConnected = false, Error = "PLC bağlantısı kurulamadı" };
+                }
                 if (plc == null)
                 {
                     return new MachineStatus { MachineId = machineId, IsRunning = false, IsConnected = false, Error = "PLC bağlantısı kurulamadı" };

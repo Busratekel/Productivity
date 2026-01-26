@@ -203,11 +203,11 @@ public class PackagingStationsController : ControllerBase
             return NotFound();
 
         // Sadece gönderilen alanları güncelle
-        station.Name = dto.Name;
-        station.ProductName = dto.ProductName;
+        station.Name = dto.Name ?? string.Empty;
+        station.ProductName = dto.ProductName ?? string.Empty;
         station.PlannedEmployeeCount = dto.PlannedEmployeeCount;
         station.PlannedQuantity = dto.PlannedQuantity;
-        station.AvailablePackagingTypes = dto.AvailablePackagingTypes;
+        station.AvailablePackagingTypes = dto.AvailablePackagingTypes ?? string.Empty;
         station.StartDate = dto.StartDate;
         station.EndDate = dto.EndDate;
         

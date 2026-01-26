@@ -415,9 +415,9 @@ namespace ProductivityAPI.Controllers
                 double efficiencyPercent = 0;
                 
                 // 2. ÜRETİM VERİMLİLİĞİ = (Gerçek Üretim / Hedef Üretim) × 100
-                double productionEfficiency = targetProduction > 0 ? ((double)actualProduction / targetProduction) * 100.0 : 0;
+                double productionEfficiency = targetProduction > 0 ? (double)actualProduction / targetProduction * 100.0 : 0;
                 double capacityUtilizationPercent = targetProduction > 0
-                    ? Math.Round(((double)actualProduction / targetProduction) * 100.0, 1)
+                    ? Math.Round((double)actualProduction / targetProduction * 100.0, 1)
                     : 0.0;
                 
                 // KULLANILABILIRLIK HESAPLAMA
@@ -441,7 +441,7 @@ namespace ProductivityAPI.Controllers
                     }
                     else
                     {
-                        timeEfficiency = (etkinCalisma / totalShiftHoursInRange) * 100.0;
+                        timeEfficiency = etkinCalisma / totalShiftHoursInRange * 100.0;
                         
                         if (targetProduction > 0)
                         {
@@ -471,11 +471,11 @@ namespace ProductivityAPI.Controllers
                     }
                     else if (totalPeriodHours > 0)
                     {
-                        timeEfficiency = (etkinCalisma / totalPeriodHours) * 100.0;
+                        timeEfficiency = etkinCalisma / totalPeriodHours * 100.0;
                         
                         if (targetProduction > 0)
                         {
-                            var prodEff = ((double)actualProduction / targetProduction) * 100.0;
+                            var prodEff = (double)actualProduction / targetProduction * 100.0;
                             efficiencyPercent = Math.Round((timeEfficiency + prodEff) / 2.0, 1);
                         }
                         else
@@ -536,7 +536,7 @@ namespace ProductivityAPI.Controllers
                 .AsNoTracking()
                 .Where(po => po.Status != "Cancelled" &&
                              po.StartDate <= end &&
-                             (po.EndDate == null || po.EndDate >= start))
+                             po.EndDate >= start)
                 .ToListAsync();
 
             var plannedQuantityByOrderId = employeeProductionOrders
@@ -1039,8 +1039,8 @@ namespace ProductivityAPI.Controllers
                 
                 // VERİMLİLİK HESABI (2 ayrı metrik)
                 // NOT: Makine duruşu verimliliğe etki etmez, bu yüzden effectiveHoursForEfficiency kullanılır
-                // 1. SÜRE VERİMLİLİĞİ = (Etkin Çalışma / Vardiya) × 100 (Sadece etkin süre bazlı)
-                // 2. ÜRETİM VERİMLİLİĞİ = (Süre Verimliliği + Üretim Verimliliği) / 2 (Hem süre hem üretim faktörleri)
+                // 1. SÜRE VERİMLİĞİ = (Etkin Çalışma / Vardiya) × 100 (Sadece etkin süre bazlı)
+                // 2. ÜRETİM VERİMLİĞİ = (Süre Verimliliği + Üretim Verimliliği) / 2 (Hem süre hem üretim faktörleri)
                 
                 double timeEfficiencyPercent = 0; // Sadece süre verimliliği
                 double productionEfficiencyPercent = 0; // Hem süre hem üretim verimliliği
