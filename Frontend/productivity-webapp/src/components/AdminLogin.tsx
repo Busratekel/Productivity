@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 interface AdminLoginProps {
@@ -11,6 +11,7 @@ const AdminLogin: React.FC<AdminLoginProps> = ({ onLogin }) => {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
+  const containerRef = useRef<HTMLDivElement | null>(null);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -51,8 +52,25 @@ const AdminLogin: React.FC<AdminLoginProps> = ({ onLogin }) => {
     }
   };
 
+  useEffect(() => {
+    const container = containerRef.current;
+    if (container) {
+      const handleWheel = (e: WheelEvent) => {
+        e.preventDefault();
+        const target = e.currentTarget as HTMLElement; // EventTarget'ı HTMLElement'e daraltıyoruz.
+        target.blur();
+      };
+
+      container.addEventListener('wheel', handleWheel, { passive: false });
+
+      return () => {
+        container.removeEventListener('wheel', handleWheel);
+      };
+    }
+  }, []);
+
   return (
-    <div style={{ 
+    <div ref={containerRef} style={{ 
       minHeight: '100vh', 
       display: 'flex', 
       alignItems: 'center', 

@@ -5033,6 +5033,12 @@ const ProductionOrderForm: React.FC<{
   );
 };
 
+// Düzenleme: onWheel olayında passive özelliğini devre dışı bırakıyoruz.
+const handleWheel = (e: React.WheelEvent<HTMLInputElement>) => {
+    e.preventDefault();
+    (e.currentTarget as HTMLInputElement).blur();
+};
+
 // Terzilik İstasyonu Form Komponenti
 const TailoringStationForm: React.FC<{
   station: TailoringStation | null;
@@ -5096,10 +5102,7 @@ const TailoringStationForm: React.FC<{
               min="1"
               value={formData.plannedEmployeeCount}
               onChange={(e) => setFormData({...formData, plannedEmployeeCount: parseInt(e.target.value)})}
-              onWheel={(e) => {
-                e.preventDefault();
-                e.currentTarget.blur(); // Focus'u kaldır
-              }}
+              onWheel={handleWheel}
               required
             />
           </div>
@@ -5112,10 +5115,7 @@ const TailoringStationForm: React.FC<{
               min="1"
               value={formData.plannedQuantity}
               onChange={(e) => setFormData({...formData, plannedQuantity: parseInt(e.target.value)})}
-              onWheel={(e) => {
-                e.preventDefault();
-                e.currentTarget.blur(); // Focus'u kaldır
-              }}
+              onWheel={handleWheel}
               required
             />
           </div>
@@ -5232,10 +5232,7 @@ const PackagingStationForm: React.FC<{
               min="1"
               value={formData.plannedEmployeeCount}
               onChange={(e) => setFormData({...formData, plannedEmployeeCount: parseInt(e.target.value)})}
-              onWheel={(e) => {
-                e.preventDefault();
-                e.currentTarget.blur();
-              }}
+              onWheel={handleWheel}
               required
             />
           </div>
@@ -5248,10 +5245,7 @@ const PackagingStationForm: React.FC<{
               min="1"
               value={formData.plannedQuantity}
               onChange={(e) => setFormData({...formData, plannedQuantity: parseInt(e.target.value)})}
-              onWheel={(e) => {
-                e.preventDefault();
-                e.currentTarget.blur();
-              }}
+              onWheel={handleWheel}
               required
             />
           </div>
