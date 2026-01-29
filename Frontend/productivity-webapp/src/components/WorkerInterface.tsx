@@ -118,15 +118,31 @@ const WorkerInterface: React.FC = () => {
     }
   });
 
-  // YENİ: Bekleyen duruş sebebi (localStorage'dan yükle)
-  const [pendingStopReason, setPendingStopReason] = useState<{machineId: number; timestamp: number} | null>(() => {
-    try {
-      const saved = localStorage.getItem('pendingStopReason');
-      return saved ? JSON.parse(saved) : null;
-    } catch {
-      return null;
-    }
-  });
+  // Backend'den açık eventleri periyodik çek (2sn'de bir)
+  useEffect(() => {
+    const fetchOpenEvents = async () => {
+      try {
+        const res = await fetch('http://localhost:7001/api/machineevents/open');
+        if (!res.ok) return;
+        const data = await res.json();
+        // API'den gelen eventleri PendingStopReason formatına çevir
+        const pending: PendingStopReason[] = data.map((ev: any) => ({
+          eventId: ev.eventId,
+          machineId: ev.machineId,
+          timestamp: new Date(ev.startTime).getTime()
+        }));
+        setPendingStopReasons(pending);
+        setOpenMachineEvents(pending);
+      } catch {}
+    };
+    fetchOpenEvents();
+    const interval = setInterval(fetchOpenEvents, 2000);
+    return () => clearInterval(interval);
+  }, []);
+
+  // YENİ: Bekleyen duruş sebepleri (eventId, machineId, timestamp)
+  type PendingStopReason = { eventId: number; machineId: number; timestamp: number };
+  const [pendingStopReasons, setPendingStopReasons] = useState<PendingStopReason[]>([]);
 
   // Makine duruş teyit (debounce) durumu - HER MAKİNE İÇİN AYRI
   const [machineStopStates, setMachineStopStates] = useState<Record<number, {
@@ -136,8 +152,20 @@ const WorkerInterface: React.FC = () => {
   
   // Duruş bağlamı: makine (PLC) ya da çalışan (kart)
   const [stopMode, setStopMode] = useState<'machine' | 'employee'>('employee');
-  // Açık makine olayı takibi (PLC kaynaklı)
-  const [openMachineEvents, setOpenMachineEvents] = useState<number[]>([]);
+  // Açık makine eventleri (eventId, machineId, timestamp)
+  const [openMachineEvents, setOpenMachineEvents] = useState<PendingStopReason[]>([]);
+
+  // Popup overlay açıkken body scroll'unu engelle
+  useEffect(() => {
+    if (openMachineEvents.length > 0) {
+      document.body.style.overflow = 'hidden';
+    } else {
+      document.body.style.overflow = '';
+    }
+    return () => {
+      document.body.style.overflow = '';
+    };
+  }, [openMachineEvents.length]);
   // Çalışanın son çalıştığı makineyi hatırla (kişisel mola dönüşü için)
   const [lastMachineByEmployee, setLastMachineByEmployee] = useState<Record<number, number>>({});
   // Aktif session'lar (tüm çalışanlar)
@@ -165,6 +193,125 @@ const WorkerInterface: React.FC = () => {
       setElapsedTime(`${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`);
     }
   };
+  
+  {openMachineEvents.length > 0 ? (
+    <div
+      style={{
+        position: 'fixed',
+        top: 0,
+        left: 0,
+        width: '100vw',
+        height: '100vh',
+        backgroundColor: 'rgba(0,0,0,0.85)',
+        zIndex: 9999,
+        display: 'flex',
+        justifyContent: 'center',
+        alignItems: 'flex-start',
+        overflowY: 'auto',
+        pointerEvents: 'auto',
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          gap: '32px',
+          justifyContent: 'center',
+          alignItems: 'flex-start',
+          maxWidth: '95vw',
+          width: 'auto',
+          minHeight: '100vh',
+          overflow: 'visible',
+          pointerEvents: 'none',
+        }}
+      >
+        {openMachineEvents.map((pending) => (
+          <div
+            key={pending.eventId}
+            className="stop-reasons mandatory-popup"
+            style={{
+              backgroundColor: '#fff',
+              padding: '40px',
+              borderRadius: '15px',
+              maxWidth: '500px',
+              minWidth: '340px',
+              width: '100%',
+              boxShadow: '0 0 50px rgba(255, 0, 0, 0.5)',
+              border: '3px solid #ff6b6b',
+              margin: 0,
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              pointerEvents: 'auto',
+              zIndex: 10000,
+              maxHeight: '90vh',
+              overflowY: 'auto',
+            }}
+          >
+            <h2 style={{ fontSize: '32px', marginBottom: '20px', color: '#ff6b6b' }}>
+              ⚠️ ZORUNLU: Duruş Sebebi Seçin! (Event #{pending.eventId})
+            </h2>
+            {/* Makine çalışıyorsa KIRMIZI UYARI */}
+            {machines.find(m => m.id === pending.machineId)?.isRunning && (
+              <div
+                style={{
+                  backgroundColor: '#ff6b6b',
+                  color: 'white',
+                  padding: '15px',
+                  borderRadius: '8px',
+                  marginBottom: '20px',
+                  fontWeight: 'bold',
+                  fontSize: '18px',
+                  animation: 'pulse 1s infinite',
+                }}
+              >
+                      🚨 MAKİNE HALA ÇALIŞIYOR! 🚨<br/>
+                      Lütfen duruş sebebini seçin!
+                    </div>
+                  )}
+                  <p style={{ fontSize: '20px', marginBottom: '10px' }}>
+                    Makine: <strong>{machines.find(m => m.id === pending.machineId)?.name}</strong>
+                  </p>
+                  <p style={{ color: '#666', marginBottom: '30px' }}>
+                    Sistem kilitli - Duruş sebebi seçmeden devam edemezsiniz!
+                  </p>
+                  <div className="reason-buttons" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '15px' }}>
+                    <button
+                      className="reason-btn"
+                      tabIndex={0}
+                      onClick={() => { console.log('Makine Arızası tıklandı', pending); handleStopReason('Makine Arızası', pending); }}
+                      onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { console.log('Makine Arızası keydown', pending); handleStopReason('Makine Arızası', pending); }}}
+                      style={{ fontSize: '18px', padding: '20px', pointerEvents: 'auto' }}
+                    >
+                      🔧 Makine Arızası
+                    </button>
+                    <button
+                      className="reason-btn"
+                      tabIndex={0}
+                      onClick={() => { console.log('İplik Değişimi tıklandı', pending); handleStopReason('İplik Değişimi', pending); }}
+                      onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { console.log('İplik Değişimi keydown', pending); handleStopReason('İplik Değişimi', pending); }}}
+                      style={{ fontSize: '18px', padding: '20px', pointerEvents: 'auto' }}
+                    >
+                      🧵 İplik Değişimi
+                    </button>
+                    <button
+                      className="reason-btn"
+                      tabIndex={0}
+                      onClick={() => { console.log('Diğer tıklandı', pending); handleStopReason('Diğer', pending); }}
+                      onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { console.log('Diğer keydown', pending); handleStopReason('Diğer', pending); }}}
+                      style={{ fontSize: '18px', padding: '20px', pointerEvents: 'auto' }}
+                    >
+                      📝 Diğer
+                    </button>
+                  </div>
+                  <p style={{ marginTop: '20px', fontSize: '14px', color: '#999', textAlign: 'center' }}>
+                    ⚠️ Bu popup sayfa yenilense bile kapanmaz
+                  </p>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
 
   // Sayaç başlatma
   useEffect(() => {
@@ -228,7 +375,7 @@ const WorkerInterface: React.FC = () => {
         const machineId = machine.id;
         const currentRunning = !!machine.isRunning;
         const machineState = currentStates[machineId] || { prevIsRunning: null };
-        
+
         // İlk durum kaydı
         if (machineState.prevIsRunning === null) {
           if (machine.isRunning === undefined) return;
@@ -236,17 +383,15 @@ const WorkerInterface: React.FC = () => {
             ...prev,
             [machineId]: { prevIsRunning: currentRunning, stopConfirmCount: 0 }
           }));
-      return;
-    }
-    
+          return;
+        }
+
         // SADECE: Çalışıyordu → Durdu
         if (machineState.prevIsRunning === true && currentRunning === false) {
-          
-          // Bu makinede HERHANGI BİR aktif session var mı kontrol et
-          const currentSessions = activeSessionsRef.current;
-          const currentActiveSession = activeSessionRef.current;
-          
-          // YENİ: HEMEN MachineEvent oluştur (Reason = null, henüz tanımsız)
+          const now = Date.now();
+          // 1 dakika beklemeden event başlatılırken reason 'Tanımsız Duruş' olarak gönder, hemen kapat
+          // Makine tekrar çalışmazsa 1 dakika sonra popup açılacak
+          let eventIdTemp = null;
           fetch('http://localhost:7001/api/machineevents/start', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -254,37 +399,57 @@ const WorkerInterface: React.FC = () => {
               MachineId: machineId,
               EventType: 5, // 5 = Tanımsız (yeni)
               Description: null,
-              Reason: null // Henüz belirsiz
+              Reason: null // Başlangıçta reason null gönder
             })
-          }).then(() => {
-            console.log('📝 MachineEvent oluşturuldu (Reason: null)');
-          }).catch(err => console.error('MachineEvent oluşturma hatası:', err));
-          
-          // YENİ: localStorage'a kaydet - sayfa yenilense bile popup açık kalacak
-          const pendingReason = { machineId, timestamp: Date.now() };
-          localStorage.setItem('pendingStopReason', JSON.stringify(pendingReason));
-          setPendingStopReason(pendingReason);
-          
-          // YENİ: 1 DK DEBOUNCE - Kısa test duruşları için popup açılmasın
-          // 1 dakika sonra popup aç (eğer makine hala duruşta değilse açılmaz)
-          setTimeout(() => {
-            const savedPending = localStorage.getItem('pendingStopReason');
-            if (savedPending) {
-              const parsed = JSON.parse(savedPending);
-              // Eğer aynı makine ve hala beklemedeyse popup aç
-              if (parsed.machineId === machineId && parsed.timestamp === pendingReason.timestamp) {
-                console.log('⏱️ 1 dakika geçti, popup açılıyor...');
+          })
+            .then(res => res.json())
+            .then(async data => {
+              const eventId = data.id;
+              eventIdTemp = eventId;
+              // 1 dakika bekle, makine tekrar çalışmazsa popup aç
+              setTimeout(async () => {
+                // Makine tekrar çalıştıysa popup açma
+                const currentMachines = machinesRef.current;
+                const machine = currentMachines.find(m => m.id === machineId);
+                if (machine && machine.isRunning) {
+                  // Event zaten kapatıldı
+                  return;
+                }
+                // Event süresi gerçekten 1 dakikadan kısa mı?
+                const nowTimeout = Date.now();
+                const elapsed = (nowTimeout - now) / 1000;
+                if (elapsed < 60) {
+                  // Otomatik kapat, reason Tanımsız Duruş yap
+                  await fetch('http://localhost:7001/api/machineevents/update-reason', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ machineId, eventId, reason: 'Tanımsız Duruş' })
+                  });
+                  await fetch('http://localhost:7001/api/machineevents/end', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ machineId, eventId })
+                  });
+                  return;
+                }
+                // 1 dakika üstü ise popup aç
+                const pendingReason = { eventId, machineId, timestamp: now };
+                setPendingStopReasons(prev => [...prev, pendingReason]);
+                setOpenMachineEvents(prev => [...prev, pendingReason]);
                 setStopMode('machine');
                 setStep('machine-stopped');
                 setSelectedMachineId(machineId);
-                setSuccess(null);
-      setError(null);
-              }
-            }
-          }, 60000); // 60 saniye = 1 dakika
-          
-          console.log('⏳ Makine durdu - MachineEvent oluşturuldu, 1 dakika bekleniyor...');
-      
+                // Makineyi kilitle (sebep seçilmeden)
+                try {
+                  await fetch(`http://localhost:7001/api/plc/set-machine-lock?machineId=${machineId}&value=true`, { method: 'POST' });
+                } catch (err) {
+                  console.error('Makine kilitleme hatası:', err);
+                }
+              }, 60000);
+              // 1 dakika içinde makine tekrar çalışırsa event hemen kapatılır
+              // (Makine tekrar çalıştığında event kapatma kodu zaten mevcut)
+            })
+            .catch(err => console.error('MachineEvent oluşturma hatası:', err));
           setMachineStopStates(prev => ({
             ...prev,
             [machineId]: { prevIsRunning: false, stopConfirmCount: 0 }
@@ -296,52 +461,48 @@ const WorkerInterface: React.FC = () => {
         if (currentRunning === true && machineState.prevIsRunning === false) {
           const machine = currentMachines.find(m => m.id === machineId);
           const machineName = machine?.name || `Makine ${machineId}`;
-          
-          // YENİ: 1 dk içinde başladı → Reason = "Tanımsız Duruş" olarak güncelle
-          const savedPending = localStorage.getItem('pendingStopReason');
-          if (savedPending) {
-            const parsed = JSON.parse(savedPending);
-            if (parsed.machineId === machineId) {
-              const elapsedSeconds = (Date.now() - parsed.timestamp) / 1000;
+          // Tüm pendingReason'ları kontrol et (aynı makinede birden fazla event olabilir)
+          pendingStopReasons.forEach(async pending => {
+            if (pending.machineId === machineId) {
+              const elapsedSeconds = (Date.now() - pending.timestamp) / 1000;
+              let autoReason = null;
               if (elapsedSeconds < 60) {
-                console.log(`✅ Makine ${elapsedSeconds.toFixed(0)}sn içinde başladı - "Tanımsız Duruş" olarak kaydediliyor`);
-                
-                // MachineEvent'i "Tanımsız Duruş" olarak güncelle
-                fetch('http://localhost:7001/api/machineevents/update-reason', {
+                autoReason = 'Tanımsız Duruş';
+              } else {
+                autoReason = 'Sebep Seçilemedi';
+              }
+              // Reason güncelle
+              try {
+                const res = await fetch('http://localhost:7001/api/machineevents/update-reason', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({ 
                     machineId,
-                    reason: 'Tanımsız Duruş'
+                    eventId: pending.eventId,
+                    reason: autoReason
                   })
-                }).then(() => {
-                  console.log('📝 MachineEvent güncellendi: Tanımsız Duruş');
-                }).catch(err => console.error('MachineEvent güncelleme hatası:', err));
-                
-                localStorage.removeItem('pendingStopReason');
-                setPendingStopReason(null);
+                });
+                if (res.ok || res.status === 404) {
+                  // Event kapat
+                  await fetch('http://localhost:7001/api/machineevents/end', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ machineId, eventId: pending.eventId })
+                  });
+                  // eventId ile sil
+                  setOpenMachineEvents(prev => prev.filter(ev => ev.eventId !== pending.eventId));
+                  setPendingStopReasons(prev => prev.filter(ev => ev.eventId !== pending.eventId));
+                  setSuccess(`${machineName} tekrar çalışmaya başladı! ✅`);
+                  setTimeout(() => setSuccess(null), 5000);
+                } else {
+                  setError('Duruş sebebi güncellenemedi!');
+                }
+              } catch (err) {
+                setError('MachineEvent güncelleme/kapatma hatası!');
+                console.error('MachineEvent güncelleme/kapatma hatası:', err);
               }
             }
-          }
-          
-          // Makine başladığında açık MachineEvent'i otomatik kapat
-          // Backend'de event yoksa 404 döner, sorun değil
-          fetch('http://localhost:7001/api/machineevents/end', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ machineId })
-          }).then(() => {
-            setOpenMachineEvents(prev => prev.filter(id => id !== machineId));
-            // Başarı mesajı göster
-            setSuccess(`${machineName} tekrar çalışmaya başladı! ✅`);
-            setTimeout(() => setSuccess(null), 5000); // 5 saniye sonra kapat
-          }).catch(err => {
-            // 404 = Event zaten kapalı, sorun değil
-            if (err.status !== 404) {
-              console.error('MachineEvent kapatma hatası:', err);
-            }
           });
-          
           setMachineStopStates(prev => ({
             ...prev,
             [machineId]: { prevIsRunning: true, stopConfirmCount: 0 }
@@ -359,16 +520,14 @@ const WorkerInterface: React.FC = () => {
       const res = await fetch('http://localhost:7001/api/machines');
       if (res.ok) {
         const data = await res.json();
-        // İlk yüklemede direkt set et - PLC bilgileri loadPLCData'dan gelecek
         setMachines(data);
-        
-        // YENİ: Bekleyen duruş sebebi varsa popup'ı aç
-        if (pendingStopReason) {
-          console.log('⚠️ Bekleyen duruş sebebi bulundu:', pendingStopReason);
-          setSelectedMachineId(pendingStopReason.machineId);
-          setStep('machine-stopped');
-          setStopMode('machine');
-        }
+        // YENİ: Bekleyen duruş sebepleri varsa popup'ları aç
+        let allPending: PendingStopReason[] = [];
+        try {
+          allPending = JSON.parse(localStorage.getItem('pendingStopReasons') || '[]');
+        } catch {}
+        setPendingStopReasons(allPending);
+        setOpenMachineEvents(allPending);
       } else {
         console.error('❌ Makine API hatası:', res.status);
       }
@@ -817,60 +976,56 @@ const WorkerInterface: React.FC = () => {
     // isRunning'i değiştirme - PLC'den gelecek!
   };
 
-  const handleStopReason = async (reason: string) => {
+
+  // Çoklu popup ve eventId desteği
+  const handleStopReason = async (reason: string, pending?: { eventId: number; machineId: number; timestamp: number }) => {
+    // Sebep seçildiyse kilidi aç
+    if (pending && pending.machineId) {
+      try {
+        await fetch(`http://localhost:7001/api/plc/set-machine-lock?machineId=${pending.machineId}&value=false`, { method: 'POST' });
+      } catch (err) {
+        console.error('Makine kilit açma hatası:', err);
+      }
+    }
+    console.log('handleStopReason çağrıldı', { reason, pending, stopMode });
     if (reason === 'Diğer') {
-      // Diğer seçildiğinde açıklama alanına yönlendir
       setStep('other-reason');
       return;
     }
-    
     const finalReason = otherReasonDescription ? `${reason}: ${otherReasonDescription}` : reason;
     setSuccess(`Durdurma sebebi: ${finalReason} - Zaman: ${new Date().toLocaleTimeString('tr-TR')}`);
 
-    // PLC kaynaklı makine olayı - YENİ MANTIK: Duruş kaydı başlat
-    if (stopMode === 'machine') {
+    // Eğer pending parametresi varsa (eventId geldiyse), her zaman makine event reason güncelleme ve popup kapama yap
+    if (pending && pending.eventId) {
       try {
-        const machineId = selectedMachineId || activeSession?.machineId;
-        if (machineId) {
-          // Map reason -> MachineEventType (Toplu Mola kaldırıldı)
-          const map: Record<string, number> = {
-            'Makine Arızası': 2,
-            'İplik Değişimi': 3,
-          };
-          const eventType = map[reason] ?? 4; // Diğer
-          
-          // YENİ MANTIK: Açık MachineEvent'in Reason'ını güncelle
-          // (MachineEvent zaten makine durduğunda oluşturuldu, Reason = null)
-          await fetch('http://localhost:7001/api/machineevents/update-reason', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ 
-              machineId,
-              reason: finalReason
-            })
-          }).then(() => {
-            console.log(`✅ MachineEvent Reason güncellendi: ${finalReason}`);
-          }).catch(err => console.error('MachineEvent güncelleme hatası:', err))
+        // eventId ve machineId ile reason güncellemeden önce logla
+        console.log('APIye gönderilen:', {
+          machineId: pending.machineId,
+          eventId: pending.eventId,
+          reason: finalReason
+        });
+        const res = await fetch(`http://localhost:7001/api/machineevents/update-reason`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ 
+            machineId: pending.machineId,
+            eventId: pending.eventId,
+            reason: finalReason
+          })
+        });
+        if (!res.ok && res.status !== 404) {
+          setError('Duruş sebebi kaydedilemedi!');
+          return;
         }
+        // Başarıyla kaydedildiyse veya 404 ise popup'ı kapat
+        setPendingStopReasons(prev => prev.filter(ev => ev.eventId !== pending.eventId));
+        setOpenMachineEvents(prev => prev.filter(ev => ev.eventId !== pending.eventId));
+        setOtherReasonDescription('');
+        setStep('card-menu');
       } catch (apiError) {
+        setError('Duruş sebebi kaydedilemedi!');
         console.error('API Error (machine event start):', apiError);
       }
-      
-      // YENİ: Duruş sebebi seçildi - localStorage'ı temizle
-      localStorage.removeItem('pendingStopReason');
-      setPendingStopReason(null);
-      console.log('✅ Duruş sebebi kaydedildi, localStorage temizlendi');
-      
-      // YENİ: PLC kilitleme bayrağını temizle (makine tekrar başlatılabilir)
-      if (selectedMachineId || activeSession?.machineId) {
-        const machineId = selectedMachineId || activeSession?.machineId;
-        fetch(`http://localhost:7001/api/plc/unlock/${machineId}`, { method: 'POST' })
-          .then(() => console.log('🔓 Makine kilidi açıldı'))
-          .catch(err => console.error('❌ Kilit açma hatası:', err));
-      }
-      
-      setOtherReasonDescription('');
-      setStep('card-menu');
       return;
     }
 
@@ -1447,77 +1602,88 @@ const WorkerInterface: React.FC = () => {
           </div>
         )}
 
-        {/* Adım 5: Makine Durdurma Sebepleri - KAÇIŞ ENGELLENDİ */}
-        {step === 'machine-stopped' && !window.location.pathname.includes('/admin') && (
-          <div className="stop-reasons mandatory-popup" style={{
+        {/* Adım 5: Makine Durdurma Sebepleri - ÇOKLU POPUP */}
+        {openMachineEvents.length > 0 ? (
+          <div style={{
             position: 'fixed',
             top: 0,
             left: 0,
-            right: 0,
-            bottom: 0,
-            backgroundColor: 'rgba(0, 0, 0, 0.95)',
+            width: '100vw',
+            height: '100vh',
+            backgroundColor: 'rgba(0,0,0,0.85)',
             zIndex: 9999,
             display: 'flex',
-            flexDirection: 'column',
             justifyContent: 'center',
             alignItems: 'center',
-            padding: '20px'
           }}>
             <div style={{
-              backgroundColor: '#fff',
-              padding: '40px',
-              borderRadius: '15px',
-              maxWidth: '600px',
-              width: '100%',
-              boxShadow: '0 0 50px rgba(255, 0, 0, 0.5)',
-              border: '3px solid #ff6b6b'
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: '32px',
+              justifyContent: 'center',
+              alignItems: 'center',
+              maxWidth: '90vw',
+              width: 'auto',
             }}>
-              <h2 style={{ fontSize: '32px', marginBottom: '20px', color: '#ff6b6b' }}>
-                ⚠️ ZORUNLU: Duruş Sebebi Seçin!
-              </h2>
-              
-              {/* Makine çalışıyorsa KIRMIZI UYARI */}
-              {machines.find(m => m.id === selectedMachineId)?.isRunning && (
-                <div style={{
-                  backgroundColor: '#ff6b6b',
-                  color: 'white',
-                  padding: '15px',
-                  borderRadius: '8px',
-                  marginBottom: '20px',
-                  fontWeight: 'bold',
-                  fontSize: '18px',
-                  animation: 'pulse 1s infinite'
+              {openMachineEvents.map((pending) => (
+                <div key={pending.eventId} className="stop-reasons mandatory-popup" style={{
+                  backgroundColor: '#fff',
+                  padding: '40px',
+                  borderRadius: '15px',
+                  maxWidth: '500px',
+                  minWidth: '340px',
+                  width: '100%',
+                  boxShadow: '0 0 50px rgba(255, 0, 0, 0.5)',
+                  border: '3px solid #ff6b6b',
+                  margin: 0,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
                 }}>
-                  🚨 MAKİNE HALA ÇALIŞIYOR! 🚨<br/>
-                  Lütfen duruş sebebini seçin!
+                  <h2 style={{ fontSize: '32px', marginBottom: '20px', color: '#ff6b6b' }}>
+                    ⚠️ ZORUNLU: Duruş Sebebi Seçin! (Event #{pending.eventId})
+                  </h2>
+                  {/* Makine çalışıyorsa KIRMIZI UYARI */}
+                  {machines.find(m => m.id === pending.machineId)?.isRunning && (
+                    <div style={{
+                      backgroundColor: '#ff6b6b',
+                      color: 'white',
+                      padding: '15px',
+                      borderRadius: '8px',
+                      marginBottom: '20px',
+                      fontWeight: 'bold',
+                      fontSize: '18px',
+                      animation: 'pulse 1s infinite'
+                    }}>
+                      🚨 MAKİNE HALA ÇALIŞIYOR! 🚨<br/>
+                      Lütfen duruş sebebini seçin!
+                    </div>
+                  )}
+                  <p style={{ fontSize: '20px', marginBottom: '10px' }}>
+                    Makine: <strong>{machines.find(m => m.id === pending.machineId)?.name}</strong>
+                  </p>
+                  <p style={{ color: '#666', marginBottom: '30px' }}>
+                    Sistem kilitli - Duruş sebebi seçmeden devam edemezsiniz!
+                  </p>
+                  <div className="reason-buttons" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '15px' }}>
+                    <button className="reason-btn" onClick={() => handleStopReason('Makine Arızası', pending)} style={{ fontSize: '18px', padding: '20px' }}>
+                      🔧 Makine Arızası
+                    </button>
+                    <button className="reason-btn" onClick={() => handleStopReason('İplik Değişimi', pending)} style={{ fontSize: '18px', padding: '20px' }}>
+                      🧵 İplik Değişimi
+                    </button>
+                    <button className="reason-btn" onClick={() => handleStopReason('Diğer', pending)} style={{ fontSize: '18px', padding: '20px' }}>
+                      📝 Diğer
+                    </button>
+                  </div>
+                  <p style={{ marginTop: '20px', fontSize: '14px', color: '#999', textAlign: 'center' }}>
+                    ⚠️ Bu popup sayfa yenilense bile kapanmaz
+                  </p>
                 </div>
-              )}
-              
-              <p style={{ fontSize: '20px', marginBottom: '10px' }}>
-                Makine: <strong>{machines.find(m => m.id === selectedMachineId)?.name}</strong>
-              </p>
-              <p style={{ color: '#666', marginBottom: '30px' }}>
-                Sistem kilitli - Duruş sebebi seçmeden devam edemezsiniz!
-              </p>
-              
-              <div className="reason-buttons" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '15px' }}>
-                <button className="reason-btn" onClick={() => handleStopReason('Makine Arızası')} style={{ fontSize: '18px', padding: '20px' }}>
-                  🔧 Makine Arızası
-                </button>
-                <button className="reason-btn" onClick={() => handleStopReason('İplik Değişimi')} style={{ fontSize: '18px', padding: '20px' }}>
-                  🧵 İplik Değişimi
-                </button>
-                <button className="reason-btn" onClick={() => handleStopReason('Diğer')} style={{ fontSize: '18px', padding: '20px' }}>
-                  📝 Diğer
-                </button>
-              </div>
-              
-              <p style={{ marginTop: '20px', fontSize: '14px', color: '#999', textAlign: 'center' }}>
-                ⚠️ Bu popup sayfa yenilense bile kapanmaz
-              </p>
+              ))}
             </div>
           </div>
-        )}
+        ) : null}
 
         {/* Adım 5b: Makine Yeniden Başladı - Arıza Bitişi */}
         {step === 'machine-restarted' && (

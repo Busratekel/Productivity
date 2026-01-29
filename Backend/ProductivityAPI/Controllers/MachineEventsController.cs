@@ -68,10 +68,7 @@ namespace ProductivityAPI.Controllers
                 EventType = request.EventType.Value,
                 StartTime = DateTime.Now,
                 Description = request.Description,
-                // Reason: Description varsa onu kullan, yoksa EventType'dan oluştur
-                Reason = !string.IsNullOrEmpty(request.Description) 
-                    ? request.Description 
-                    : GetEventReason(request.EventType.Value)
+                Reason = null // Sebep başta null, sadece kullanıcı seçerse veya otomatik atama yapılırsa dolacak
             };
 
             _context.MachineEvents.Add(machineEvent);
@@ -98,11 +95,18 @@ namespace ProductivityAPI.Controllers
             }
 
             machineEvent.EndTime = DateTime.Now;
-            if (request.Reason != null)
+
+            // Sebep kontrolü: Eğer sebep yoksa ve event süresi > 60sn ise 'Sebep Seçilemedi' ata
+            var durationSeconds = (machineEvent.EndTime.Value - machineEvent.StartTime).TotalSeconds;
+            if (string.IsNullOrEmpty(request.Reason) && string.IsNullOrEmpty(machineEvent.Reason) && durationSeconds >= 60)
+            {
+                machineEvent.Reason = "Sebep Seçilemedi";
+            }
+            else if (!string.IsNullOrEmpty(request.Reason))
             {
                 machineEvent.Reason = request.Reason; // Ek açıklama varsa güncelle
             }
-            
+
             _context.MachineEvents.Update(machineEvent);
             await _context.SaveChangesAsync();
 
@@ -150,7 +154,6 @@ namespace ProductivityAPI.Controllers
             {
                 "Makine Arızası" => MachineEventType.Arıza,
                 "İplik Değişimi" => MachineEventType.İplikDeğişimi,
-                // "Toplu Mola" KALDIRILDI
                 "Tanımsız Duruş" => MachineEventType.Tanımsız,
                 _ => MachineEventType.Diğer
             };
@@ -176,6 +179,23 @@ namespace ProductivityAPI.Controllers
             return Ok(new { Message = $"MachineEvent ve {workerEvents.Count} WorkerEvent Reason güncellendi: {request.Reason}" });
         }
 
+
+        // GET: api/machineevents/open
+        [HttpGet("open")]
+        public async Task<ActionResult<IEnumerable<object>>> GetOpenMachineEvents()
+        {
+            var openEvents = await _context.MachineEvents
+                .Where(me => me.EndTime == null && (me.Reason == null || me.Reason == ""))
+                .Select(me => new {
+                    eventId = me.Id,
+                    machineId = me.MachineId,
+                    startTime = me.StartTime,
+                    eventType = me.EventType,
+                    description = me.Description
+                })
+                .ToListAsync();
+            return Ok(openEvents);
+        }
         private string GetEventReason(MachineEventType eventType)
         {
             return eventType switch

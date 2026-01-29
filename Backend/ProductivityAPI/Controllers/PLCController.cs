@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Configuration;
 using ProductivityAPI.Services;
 using S7.Net;
+using ProductivityAPI.Data;
 
 namespace ProductivityAPI.Controllers
 {
@@ -10,15 +11,47 @@ namespace ProductivityAPI.Controllers
     [Route("api/[controller]")]
     public class PLCController : ControllerBase
     {
+        private readonly ProductivityDbContext _dbContext;
         private readonly IPLCService _plcService;
         private readonly ILogger<PLCController> _logger;
         private readonly IConfiguration _configuration;
 
-        public PLCController(IPLCService plcService, ILogger<PLCController> logger, IConfiguration configuration)
+        public PLCController(
+        ProductivityDbContext dbContext,
+        IPLCService plcService,
+        ILogger<PLCController> logger,
+        IConfiguration configuration)
         {
-            _plcService = plcService;
-            _logger = logger;
-            _configuration = configuration;
+        _dbContext = dbContext;
+        _plcService = plcService;
+        _logger = logger;
+        _configuration = configuration;
+        }
+        
+        [HttpPost("set-machine-lock")]
+        public async Task<IActionResult> SetMachineLock([FromQuery] int machineId, [FromQuery] bool value)
+        {
+            var machine = await _dbContext.Machines.FindAsync(machineId);
+            if (machine == null || string.IsNullOrEmpty(machine.PLCFaultBitAddress) || string.IsNullOrEmpty(machine.PLCIpAddress))
+                return NotFound("Makine veya PLC adresi bulunamadı.");
+
+            try
+            {
+                var plc = new Plc(
+                    CpuType.S7300,
+                    machine.PLCIpAddress,
+                    (short)(machine.PLCRack ?? 0),
+                    (short)(machine.PLCSlot ?? 2)
+                );
+                plc.Open();
+                plc.Write(machine.PLCFaultBitAddress, value); // value=true: kilitli, value=false: kilit açık
+                plc.Close();
+                return Ok($"Makine kilit durumu güncellendi: {(value ? "Kilitli" : "Açık")}");
+            }
+            catch (Exception ex)
+            {
+                return StatusCode(500, $"PLC yazma hatası: {ex.Message}");
+            }
         }
 
         [HttpGet("status")]
@@ -73,14 +106,6 @@ namespace ProductivityAPI.Controllers
         {
             await _plcService.DisconnectAsync();
             return Ok(new { Message = "PLC bağlantısı kapatıldı" });
-        }
-
-        [HttpPost("unlock/{machineId}")]
-        public async Task<IActionResult> UnlockMachine(int machineId)
-        {
-            var result = await _plcService.UnlockMachineAsync(machineId);
-            return result ? Ok(new { Message = $"Makine {machineId} kilidi açıldı" })
-                          : BadRequest(new { Error = $"Makine {machineId} kilidi açılamadı" });
         }
 
         [HttpPost("test-connection")]

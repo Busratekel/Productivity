@@ -605,12 +605,35 @@ namespace ProductivityAPI.Services
                         if (elapsedSeconds >= 60 && string.IsNullOrEmpty(openEvent.Reason))
                         {
                             _logger.LogWarning($"❌ Makine {machineId} başlatılamaz! >1dk geçti ama duruş sebebi seçilmedi. Makineyi durduruyorum...");
-                            
+                            try
+                            {
+                                var machine = await _db.Machines.FirstOrDefaultAsync(m => m.Id == machineId);
+                                if (machine != null && !string.IsNullOrEmpty(machine.PLCIpAddress) && !string.IsNullOrEmpty(machine.PLCFaultBitAddress))
+                                {
+                                    var plc = new Plc(
+                                        CpuType.S7300,
+                                        machine.PLCIpAddress,
+                                        (short)(machine.PLCRack ?? 0),
+                                        (short)(machine.PLCSlot ?? 2)
+                                    );
+                                    plc.Open();
+                                    plc.Write(machine.PLCFaultBitAddress, true); // Kilit: 1
+                                    plc.Close();
+                                    _logger.LogInformation($"🔒 PLC kilit bayrağı SET edildi - Makine {machineId} (Sebep seçilmedi)");
+                                }
+                                else
+                                {
+                                    _logger.LogWarning($"Makine {machineId} için PLC adres bilgileri eksik, kilit gönderilemedi.");
+                                }
+                            }
+                            catch (Exception ex)
+                            {
+                                _logger.LogError(ex, $"Makine {machineId} için PLC kilit yazma hatası");
+                            }
                             if (_mockEnabled)
                             {
                                 _machineRunningState[machineId] = false;
                             }
-                            
                             return; // Makine başlatılmasın!
                         }
                         
