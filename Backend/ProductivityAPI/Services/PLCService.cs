@@ -733,7 +733,6 @@ namespace ProductivityAPI.Services
                         {
                             EmployeeId = workSession.EmployeeId,
                             WorkSessionId = workSession.Id,
-                            EventType = WorkerEventType.Diğer, // Makine duruşu
                             StartTime = now,
                             Reason = "Makine Durdu", // Henüz sebep belli değil
                             CreatedAt = now

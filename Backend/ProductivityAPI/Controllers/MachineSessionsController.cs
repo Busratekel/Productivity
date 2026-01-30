@@ -150,7 +150,7 @@ namespace ProductivityAPI.Controllers
             {
                 session.EndTime = now;
                 session.DurationHours = (now - session.StartTime).TotalHours;
-                session.EndReason = $"Makine Durdu: {request.Reason}";
+                session.EndReason = request.Reason;
                 session.IsActive = false;
                 _context.WorkSessions.Update(session);
                 _logger.LogInformation($"🛑 Çalışan #{session.EmployeeId} - WorkSession kapatıldı (Sebep: {request.Reason})");
@@ -164,7 +164,7 @@ namespace ProductivityAPI.Controllers
                 {
                     EmployeeId = session.EmployeeId,
                     WorkSessionId = session.Id,
-                    EventType = WorkerEventType.Diğer, // Makine duruşu
+                    EventType= WorkerEventType.MakineArızası,
                     StartTime = now,
                     Reason = $"Makine Durdu: {request.Reason}",
                     CreatedAt = now

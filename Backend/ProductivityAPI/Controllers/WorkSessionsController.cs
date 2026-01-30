@@ -38,6 +38,7 @@ namespace ProductivityAPI.Controllers
             return await _context.WorkSessions
                 .Include(ws => ws.Employee)
                 .Include(ws => ws.Machine)
+                .AsSplitQuery() // Perform split queries to avoid cartesian explosion if needed
                 .Where(ws => ws.IsActive && ws.EndTime == null)
                 .ToListAsync();
         }
@@ -118,7 +119,35 @@ namespace ProductivityAPI.Controllers
                 _context.WorkerEvents.UpdateRange(openWorkerEvents);
             }
 
-            // Yeni oturum başlat
+
+            string? productNameToSet = request.ProductName;
+            if (string.IsNullOrWhiteSpace(productNameToSet))
+            {
+                if (request.ProductionOrderId.HasValue)
+                {
+                    var productionOrder = await _context.ProductionOrders.FirstOrDefaultAsync(po => po.Id == request.ProductionOrderId.Value);
+                    if (productionOrder != null)
+                    {
+                        productNameToSet = productionOrder.ProductName;
+                        if (productionOrder.Status == "Planned")
+                        {
+                            productionOrder.Status = "InProgress";
+                            productionOrder.ActualStartDate ??= DateTime.Now;
+                        }
+                        else if (!productionOrder.ActualStartDate.HasValue)
+                        {
+                            productionOrder.ActualStartDate = DateTime.Now;
+                        }
+                        productionOrder.UpdatedAt = DateTime.Now;
+                        _context.ProductionOrders.Update(productionOrder);
+                    }
+                }
+                else
+                {
+                    productNameToSet = "Emirsiz Çalışma";
+                }
+            }
+
             var workSession = new WorkSession
             {
                 EmployeeId = request.EmployeeId,
@@ -126,7 +155,7 @@ namespace ProductivityAPI.Controllers
                 TailoringStationId = request.TailoringStationId,
                 PackagingStationId = request.PackagingStationId,
                 WorkType = request.WorkType,
-                ProductName = request.ProductName,
+                ProductName = productNameToSet,
                 PackagingType = request.PackagingType,
                 ProductionOrderId = request.ProductionOrderId,
                 StartTime = DateTime.Now,
@@ -134,28 +163,6 @@ namespace ProductivityAPI.Controllers
             };
 
             _context.WorkSessions.Add(workSession);
-
-            if (request.ProductionOrderId.HasValue)
-            {
-                var productionOrder = await _context.ProductionOrders
-                    .FirstOrDefaultAsync(po => po.Id == request.ProductionOrderId.Value);
-
-                if (productionOrder != null)
-                {
-                    if (productionOrder.Status == "Planned")
-                    {
-                        productionOrder.Status = "InProgress";
-                        productionOrder.ActualStartDate ??= DateTime.Now;
-                    }
-                    else if (!productionOrder.ActualStartDate.HasValue)
-                    {
-                        productionOrder.ActualStartDate = DateTime.Now;
-                    }
-
-                    productionOrder.UpdatedAt = DateTime.Now;
-                    _context.ProductionOrders.Update(productionOrder);
-                }
-            }
 
             await _context.SaveChangesAsync();
 

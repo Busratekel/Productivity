@@ -86,11 +86,10 @@ const WorkerInterface: React.FC = () => {
   const loadEmployeesCounterRef = React.useRef(0);
   
   // UI durumları
-  const [step, setStep] = useState<'card-menu' | 'work-area-selection' | 'machine-selection' | 'tailoring-selection' | 'packaging-selection' | 'order-selection' | 'session-active' | 'machine-stopped' | 'machine-restarted' | 'stop-session' | 'other-reason' | 'production-input'>('card-menu');
+  const [step, setStep] = useState<'card-menu' | 'work-area-selection' | 'machine-selection' | 'tailoring-selection' | 'packaging-selection' | 'order-selection' | 'session-active' | 'machine-stopped' | 'machine-restarted' | 'stop-session' | 'production-input'>('card-menu');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
-  const [otherReasonDescription, setOtherReasonDescription] = useState<string>('');
   const [productionCount, setProductionCount] = useState<string>('');
   const [sessionStartTime, setSessionStartTime] = useState<Date | null>(null);
   const [elapsedTime, setElapsedTime] = useState<string>('00:00:00');
@@ -125,12 +124,19 @@ const WorkerInterface: React.FC = () => {
         const res = await fetch('http://localhost:7001/api/machineevents/open');
         if (!res.ok) return;
         const data = await res.json();
-        // API'den gelen eventleri PendingStopReason formatına çevir
-        const pending: PendingStopReason[] = data.map((ev: any) => ({
-          eventId: ev.eventId,
-          machineId: ev.machineId,
-          timestamp: new Date(ev.startTime).getTime()
-        }));
+        // Sadece reason'ı null olan ve 1 dakikası dolmuş eventler popup adayıdır
+        const now = Date.now();
+        const pending: PendingStopReason[] = data
+          .filter((ev: any) => {
+            if (ev.reason != null) return false;
+            const start = new Date(ev.startTime).getTime();
+            return (now - start) >= 60000; // 1 dakika geçtiyse
+          })
+          .map((ev: any) => ({
+            eventId: ev.eventId,
+            machineId: ev.machineId,
+            timestamp: new Date(ev.startTime).getTime()
+          }));
         setPendingStopReasons(pending);
         setOpenMachineEvents(pending);
       } catch {}
@@ -225,7 +231,8 @@ const WorkerInterface: React.FC = () => {
           pointerEvents: 'none',
         }}
       >
-        {openMachineEvents.map((pending) => (
+        {openMachineEvents.length > 0 && openMachineEvents
+          .map((pending) => (
           <div
             key={pending.eventId}
             className="stop-reasons mandatory-popup"
@@ -293,15 +300,6 @@ const WorkerInterface: React.FC = () => {
                       style={{ fontSize: '18px', padding: '20px', pointerEvents: 'auto' }}
                     >
                       🧵 İplik Değişimi
-                    </button>
-                    <button
-                      className="reason-btn"
-                      tabIndex={0}
-                      onClick={() => { console.log('Diğer tıklandı', pending); handleStopReason('Diğer', pending); }}
-                      onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { console.log('Diğer keydown', pending); handleStopReason('Diğer', pending); }}}
-                      style={{ fontSize: '18px', padding: '20px', pointerEvents: 'auto' }}
-                    >
-                      📝 Diğer
                     </button>
                   </div>
                   <p style={{ marginTop: '20px', fontSize: '14px', color: '#999', textAlign: 'center' }}>
@@ -988,15 +986,13 @@ const WorkerInterface: React.FC = () => {
       }
     }
     console.log('handleStopReason çağrıldı', { reason, pending, stopMode });
-    if (reason === 'Diğer') {
-      setStep('other-reason');
-      return;
-    }
-    const finalReason = otherReasonDescription ? `${reason}: ${otherReasonDescription}` : reason;
-    setSuccess(`Durdurma sebebi: ${finalReason} - Zaman: ${new Date().toLocaleTimeString('tr-TR')}`);
+    setSuccess(`Durdurma sebebi: ${reason} - Zaman: ${new Date().toLocaleTimeString('tr-TR')}`);
 
-    // Eğer pending parametresi varsa (eventId geldiyse), her zaman makine event reason güncelleme ve popup kapama yap
+    // Eğer pending parametresi varsa (eventId geldiyse), makine durduysa reason 'Makine durdu' olmalı
+    let finalReason = reason;
     if (pending && pending.eventId) {
+      // Makine durduğunda çalışan da durur, reason 'Makine durdu' olmalı
+      finalReason =  `${reason}`;
       try {
         // eventId ve machineId ile reason güncellemeden önce logla
         console.log('APIye gönderilen:', {
@@ -1020,7 +1016,6 @@ const WorkerInterface: React.FC = () => {
         // Başarıyla kaydedildiyse veya 404 ise popup'ı kapat
         setPendingStopReasons(prev => prev.filter(ev => ev.eventId !== pending.eventId));
         setOpenMachineEvents(prev => prev.filter(ev => ev.eventId !== pending.eventId));
-        setOtherReasonDescription('');
         setStep('card-menu');
       } catch (apiError) {
         setError('Duruş sebebi kaydedilemedi!');
@@ -1042,14 +1037,13 @@ const WorkerInterface: React.FC = () => {
               employeeId: currentEmployee.id, 
               eventType, 
               reason: finalReason, // Reason ekle
-              description: otherReasonDescription || undefined 
+              description:  undefined 
             })
           });
         } catch (apiError) {
           console.error('API Error (worker event start):', apiError);
         }
-        setOtherReasonDescription('');
-    setActiveSession(null);
+        setActiveSession(null);
         await syncActiveSessions();
         setStep('card-menu');
         return;
@@ -1075,20 +1069,11 @@ const WorkerInterface: React.FC = () => {
       ));
       setActiveSession(null);
       await syncActiveSessions();
-      setOtherReasonDescription('');
       setStep('card-menu');
     }
   };
 
   // (Molayı Bitir akışı kaldırıldı; mola, kartla dönüşte veya yeni oturumda otomatik kapanır)
-
-  const handleOtherReasonSubmit = () => {
-    if (!otherReasonDescription.trim()) {
-      setError('Lütfen açıklama giriniz.');
-      return;
-    }
-    handleStopReason('Diğer');
-  };
 
   const handleMachineRestartConfirm = () => {
     // MachineEvent zaten otomatik olarak kapatıldı (popup açılırken)
@@ -1136,10 +1121,20 @@ const WorkerInterface: React.FC = () => {
       return;
     }
     
-    const finalReason = otherReasonDescription ? `Mesai sonlandırma: ${otherReasonDescription}` : 'Mesai sonlandırma';
+    // Kullanıcıdan seçilen sebep ile gönder
     const production = parseInt(productionCount);
-    
-      // Gerçek API çağrısı - WorkSession sonlandır (bitince otomatik giriş ekranına dön)
+    let finalReason = '';
+    if (activeSession && selectedMachineId) {
+      // Eğer makine durduysa reason 'Makine durdu' olmalı
+      const machine = machines.find(m => m.id === selectedMachineId);
+      if (machine && !machine.isRunning) {
+        finalReason = 'Makine durdu';
+      } else {
+        finalReason = 'Mesai sonlandırma'; // Veya UI'dan seçilen sebep
+      }
+    } else {
+      finalReason = 'Mesai sonlandırma';
+    }
     try {
       if (activeSession && currentEmployee) {
         await fetch('http://localhost:7001/api/worksessions/end', {
@@ -1173,7 +1168,7 @@ const WorkerInterface: React.FC = () => {
     setCurrentEmployee(null);
     setSessionStartTime(null); // Sayaç durdurma
     setProductionCount('');
-    setOtherReasonDescription('');
+    // ...existing code...
     setStep('card-menu');
   };
 
@@ -1595,7 +1590,6 @@ const WorkerInterface: React.FC = () => {
             <div className="reason-buttons">
               <button className="reason-btn" onClick={() => handleStopReason('Kişisel Mola')}>👤 Kişisel Mola</button>
               <button className="reason-btn" onClick={() => handleStopReason('İhtiyaç Molası')}>🚻 İhtiyaç Molası</button>
-              <button className="reason-btn" onClick={() => handleStopReason('Diğer')}>📝 Diğer</button>
             </div>
             
             {/* Mola seçilince zaten otomatik giriş ekranına dönülecek; iptal butonu kaldırıldı */}
@@ -1672,9 +1666,6 @@ const WorkerInterface: React.FC = () => {
                     <button className="reason-btn" onClick={() => handleStopReason('İplik Değişimi', pending)} style={{ fontSize: '18px', padding: '20px' }}>
                       🧵 İplik Değişimi
                     </button>
-                    <button className="reason-btn" onClick={() => handleStopReason('Diğer', pending)} style={{ fontSize: '18px', padding: '20px' }}>
-                      📝 Diğer
-                    </button>
                   </div>
                   <p style={{ marginTop: '20px', fontSize: '14px', color: '#999', textAlign: 'center' }}>
                     ⚠️ Bu popup sayfa yenilense bile kapanmaz
@@ -1741,47 +1732,6 @@ const WorkerInterface: React.FC = () => {
               <button 
                 className="btn btn-secondary"
                 onClick={() => setStep('session-active')}
-              >
-                ↩️ Geri Dön
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Adım 7: Diğer Sebep Açıklaması */}
-        {step === 'other-reason' && (
-          <div className="other-reason-card">
-            <h2>📝 Diğer Sebep Açıklaması</h2>
-            <p>Lütfen makineyi durdurma sebebini detaylı olarak açıklayın:</p>
-            
-            <div className="reason-input">
-              <textarea
-                value={otherReasonDescription}
-                onChange={(e) => setOtherReasonDescription(e.target.value)}
-                placeholder="Örnek: Malzeme bitimi, kalite kontrol, acil durum vs..."
-                className="reason-textarea"
-                rows={4}
-                maxLength={200}
-              />
-              <div className="char-count">
-                {otherReasonDescription.length}/200 karakter
-              </div>
-            </div>
-            
-            <div className="reason-actions">
-              <button 
-                className="btn btn-primary"
-                onClick={handleOtherReasonSubmit}
-                disabled={!otherReasonDescription.trim()}
-              >
-                ✅ Onayla
-              </button>
-              <button 
-                className="btn btn-secondary"
-                onClick={() => {
-                  setOtherReasonDescription('');
-                  setStep('machine-stopped');
-                }}
               >
                 ↩️ Geri Dön
               </button>

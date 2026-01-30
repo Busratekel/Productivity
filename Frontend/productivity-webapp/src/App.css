@@ -751,12 +751,18 @@ body {
   backdrop-filter: blur(10px);
   border-right: 1px solid rgba(255, 255, 255, 0.2);
   padding: 2rem 0;
+  height: 100vh;
+  max-height: 100vh;
+  overflow-y: auto;
+  overflow-x: hidden;
+  min-width: 220px;
+  flex-shrink: 0;
 }
 
 .admin-nav {
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
+  gap: 0.1rem;
   padding: 0 1rem;
 }
 
@@ -831,6 +837,7 @@ body {
   box-shadow: 0 15px 35px rgba(0, 0, 0, 0.1);
   backdrop-filter: blur(10px);
   border: 1px solid rgba(255, 255, 255, 0.3);
+  margin-top: 50px;
 }
 
 .status-badge {
@@ -997,7 +1004,7 @@ body {
   border: 1px solid #ddd;
   border-radius: 10px;
   font-size: 1rem;
-  background: gray;
+  background: white;
   min-width: 150px;
 }
 
@@ -1126,24 +1133,6 @@ body {
   font-weight: bold;
   font-size: 0.9rem;
 }
-
-/* Diğer Sebep Açıklama Kartı */
-.other-reason-card {
-  background: white;
-  border-radius: 20px;
-  padding: 2rem;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.2);
-  text-align: center;
-  max-width: 600px;
-  margin: 0 auto;
-  border: 3px solid #ffc107;
-}
-
-.other-reason-card h2 {
-  color: #ffc107;
-  margin-bottom: 1rem;
-}
-
 .reason-input {
   margin: 1.5rem 0;
 }
@@ -1883,7 +1872,7 @@ body {
   padding: 8px 16px;
   margin-right: 10px;
   border: 1px solid #ddd;
-  background: black;
+  background: white;
   border-radius: 4px;
   cursor: pointer;
   transition: all 0.3s;

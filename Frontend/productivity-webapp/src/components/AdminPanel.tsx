@@ -49,6 +49,7 @@ interface WorkSession {
   tailoringStationId?: number;
   packagingStationId?: number;
   productionCount?: number;
+  productionOrder?: ProductionOrder;
 }
 
 interface ProductionOrder {
@@ -910,19 +911,27 @@ const AdminPanel: React.FC = () => {
               })
               .map(employee => {
               const activeSession = workSessions.find((ws: any) => ws.employeeId === employee.id && !ws.endTime);
-              
+
               // Makine veya istasyon adını belirle
-              const currentMachine = activeSession?.machineName || '-';
+              const currentMachine = activeSession?.machineName || machines?.find(m => m.id === activeSession?.machineId)?.name || '-';
               const currentStation = activeSession?.workType || '-';
-              const productGroup = activeSession?.productName || activeSession?.packagingType || '-';
-              
+              // Ürün grubu: Öncelik sırası: ProductionOrder.productName > productName > packagingType
+              let productGroup = '-';
+              if (activeSession?.productionOrder && activeSession.productionOrder.productName) {
+                productGroup = activeSession.productionOrder.productName;
+              } else if (activeSession?.productName) {
+                productGroup = activeSession.productName;
+              } else if (activeSession?.packagingType) {
+                productGroup = activeSession.packagingType;
+              }
+
               // Başlangıç ve bitiş zamanları
               const activeSessionStartRaw = activeSession
                 ? (activeSession.startTime ?? (activeSession as any).StartTime)
                 : undefined;
               const startTime = employee.sessionStartTime || activeSessionStartRaw;
               const endTime = activeSession?.endTime;
-              
+
               const endedDurationMs = endedSessions
                 .filter((s: any) => (s.employeeId ?? s.EmployeeId) === employee.id)
                 .reduce((sum: number, session: any) => {
@@ -942,26 +951,26 @@ const AdminPanel: React.FC = () => {
 
               const totalDurationMs = endedDurationMs + activeDurationMs;
               const workDuration = totalDurationMs > 0 ? formatDurationFromMs(totalDurationMs) : '-';
-              
-        return (
-              <tr key={employee.id}>
-                <td><strong>{employee.name}</strong></td>
-                <td>{employee.department}</td>
-                <td>{employee.cardNumber}</td>
-                <td>{employee.clockInTime ? formatDateTimeTR(employee.clockInTime) : '-'}</td>
-                <td>
-                  <span className={`status-badge ${activeSession ? 'active' : 'inactive'}`}>
-                    {activeSession ? '🟢 Çalışıyor' : '⚪ Boşta'}
-                  </span>
-                </td>
-                <td>{currentMachine}</td>
-                <td><span style={{fontWeight: 600}}>{currentStation}</span></td>
-                <td>{productGroup}</td>
-                <td>{startTime ? formatDateTimeTR(startTime) : '-'}</td>
-                <td>{endTime ? formatDateTimeTR(endTime) : (activeSession ? 'Devam ediyor' : '-')}</td>
-                <td><strong>{workDuration}</strong></td>
-                <td>{activeSession?.productionCount || '-'}</td>
-              </tr>
+
+              return (
+                <tr key={employee.id}>
+                  <td><strong>{employee.name}</strong></td>
+                  <td>{employee.department}</td>
+                  <td>{employee.cardNumber}</td>
+                  <td>{employee.clockInTime ? formatDateTimeTR(employee.clockInTime) : '-'}</td>
+                  <td>
+                    <span className={`status-badge ${activeSession ? 'active' : 'inactive'}`}>
+                      {activeSession ? '🟢 Çalışıyor' : '⚪ Boşta'}
+                    </span>
+                  </td>
+                  <td>{currentMachine}</td>
+                  <td><span style={{fontWeight: 600}}>{currentStation}</span></td>
+                  <td>{productGroup}</td>
+                  <td>{startTime ? formatDateTimeTR(startTime) : '-'}</td>
+                  <td>{endTime ? formatDateTimeTR(endTime) : (activeSession ? 'Devam ediyor' : '-')}</td>
+                  <td><strong>{workDuration}</strong></td>
+                  <td>{activeSession?.productionCount || '-'}</td>
+                </tr>
               );
             })}
 
@@ -995,6 +1004,9 @@ const AdminPanel: React.FC = () => {
   const renderMachinesTab = () => (
     <div className="admin-content-section">
       <h2>🏭 Makine Durumları</h2>
+       <p className="report-description">
+        Tüm makinelerin anlık durumlarını ve üzerlerinde çalışan personeli gösterir
+       </p>
       <div className="table-container">
         <table className="data-table">
           <thead>
@@ -2442,7 +2454,7 @@ const AdminPanel: React.FC = () => {
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
             <div>
               <h3>🏭 Makine Yönetimi</h3>
-              <p style={{color: '#666', marginTop: '5px'}}>Hedef üretim miktarları artık Üretim Emirleri menüsünden yönetilmektedir.</p>
+              <p style={{color: '#666', marginTop: '5px'}}></p>
             </div>
             <button className="btn-primary" onClick={() => { setShowMachineForm(true); setEditingMachine(null); }}>
               + Yeni Makine Ekle
@@ -3696,7 +3708,6 @@ const AdminPanel: React.FC = () => {
                   { color: '#16a34a', label: 'Etkin Çalışma', value: etkinCalismaMin },
                   { color: '#ef4444', label: 'Arıza', value: arizaMin },
                   { color: '#8b5cf6', label: 'İplik Değişimi', value: iplikMin },
-                  { color: '#64748b', label: 'Diğer', value: digerMin },
                   { color: '#fbbf24', label: 'Tanımsız Duruş', value: tanimsizMin },
                   { color: '#94a3b8', label: 'Boş Süre (Vardiya)', value: idleMin }
                 ];
@@ -3740,7 +3751,6 @@ const AdminPanel: React.FC = () => {
                           const opAngle = (etkinCalisma / graphSum) * 360;
                           const arizaAngle = (arizaHours / graphSum) * 360;
                           const iplikAngle = (iplikHours / graphSum) * 360;
-                          const digerAngle = (digerHours / graphSum) * 360;
                           const tanimsizAngle = (tanimsizHours / graphSum) * 360;
                           const idleAngle = (idle / graphSum) * 360;
 
@@ -3758,10 +3768,6 @@ const AdminPanel: React.FC = () => {
                           if (iplikAngle > 0) {
                             arcs.push({ start: currentAngle, end: currentAngle + iplikAngle, color: '#8b5cf6', label: 'İplik Değişimi', value: iplikMin });
                             currentAngle += iplikAngle;
-                          }
-                          if (digerAngle > 0) {
-                            arcs.push({ start: currentAngle, end: currentAngle + digerAngle, color: '#64748b', label: 'Diğer', value: digerMin });
-                            currentAngle += digerAngle;
                           }
                           if (tanimsizAngle > 0) {
                             arcs.push({ start: currentAngle, end: currentAngle + tanimsizAngle, color: '#fbbf24', label: 'Tanımsız Duruş', value: tanimsizMin });
@@ -5336,9 +5342,9 @@ const MachineForm: React.FC<{
   };
 
   return (
-    <div className="modal-overlay">
-      <div className="modal-content" style={{ maxWidth: '600px' }}>
-        <div className="modal-header">
+    <div className="modal-overlay" style={{marginTop: '200px' }}>
+      <div className="modal-content" style={{ maxWidth: '600px', marginTop: '20px' }}>
+        <div className="modal-header" style={{padding: 0 }}>
           <h3>{machine ? 'Makine Düzenle' : 'Yeni Makine Ekle'}</h3>
           <button className="close-btn" onClick={onCancel}>×</button>
         </div>

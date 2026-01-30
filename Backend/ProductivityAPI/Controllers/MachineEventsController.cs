@@ -46,39 +46,45 @@ namespace ProductivityAPI.Controllers
         [HttpPost("start")]
         public async Task<ActionResult<MachineEvent>> StartMachineEvent([FromBody] StartMachineEventRequest request)
         {
-            // Önce aktif bir event var mı kontrol et
-            var activeEvent = await _context.MachineEvents
-                .FirstOrDefaultAsync(me => me.MachineId == request.MachineId && me.EndTime == null);
-
-            if (activeEvent != null)
+            using (var transaction = await _context.Database.BeginTransactionAsync())
             {
-                return BadRequest("Bu makine için zaten aktif bir duruş kaydı var.");
+                // Önce aktif bir event var mı kontrol et (transaction içinde)
+                var activeEvent = await _context.MachineEvents
+                    .Where(me => me.MachineId == request.MachineId && me.EndTime == null)
+                    .FirstOrDefaultAsync();
+
+                if (activeEvent != null)
+                {
+                    return BadRequest("Bu makine için zaten aktif bir duruş kaydı var.");
+                }
+
+                // EventType zorunlu (duruş sebebi)
+                if (!request.EventType.HasValue)
+                {
+                    return BadRequest("Duruş sebebi (EventType) zorunludur.");
+                }
+
+                // Yeni duruş kaydı başlat
+                var machineEvent = new MachineEvent
+                {
+                    MachineId = request.MachineId,
+                    EventType = request.EventType.Value,
+                    StartTime = DateTime.Now,
+                    Description = request.Description,
+                    Reason = null // Sebep başta null, sadece kullanıcı seçerse veya otomatik atama yapılırsa dolacak
+                };
+
+                _context.MachineEvents.Add(machineEvent);
+                await _context.SaveChangesAsync();
+
+                await transaction.CommitAsync();
+
+                // SignalR ile bildirim gönder
+                await _hubContext.Clients.All.SendAsync("MachineEventStarted", 
+                    machineEvent.Id, request.MachineId, machineEvent.EventType.ToString(), machineEvent.StartTime);
+
+                return CreatedAtAction("GetMachineEvent", new { id = machineEvent.Id }, machineEvent);
             }
-
-            // EventType zorunlu (duruş sebebi)
-            if (!request.EventType.HasValue)
-            {
-                return BadRequest("Duruş sebebi (EventType) zorunludur.");
-            }
-            
-            // Yeni duruş kaydı başlat
-            var machineEvent = new MachineEvent
-            {
-                MachineId = request.MachineId,
-                EventType = request.EventType.Value,
-                StartTime = DateTime.Now,
-                Description = request.Description,
-                Reason = null // Sebep başta null, sadece kullanıcı seçerse veya otomatik atama yapılırsa dolacak
-            };
-
-            _context.MachineEvents.Add(machineEvent);
-            await _context.SaveChangesAsync();
-
-            // SignalR ile bildirim gönder
-            await _hubContext.Clients.All.SendAsync("MachineEventStarted", 
-                machineEvent.Id, request.MachineId, machineEvent.EventType.ToString(), machineEvent.StartTime);
-
-            return CreatedAtAction("GetMachineEvent", new { id = machineEvent.Id }, machineEvent);
         }
 
         // POST: api/machineevents/end
@@ -96,15 +102,17 @@ namespace ProductivityAPI.Controllers
 
             machineEvent.EndTime = DateTime.Now;
 
-            // Sebep kontrolü: Eğer sebep yoksa ve event süresi > 60sn ise 'Sebep Seçilemedi' ata
+
+            // 1 dk kuralı: Eğer event süresi <= 60sn ise sebep her zaman "Tanımsız Duruş" olmalı
             var durationSeconds = (machineEvent.EndTime.Value - machineEvent.StartTime).TotalSeconds;
-            if (string.IsNullOrEmpty(request.Reason) && string.IsNullOrEmpty(machineEvent.Reason) && durationSeconds >= 60)
+            if (durationSeconds <= 60)
             {
-                machineEvent.Reason = "Sebep Seçilemedi";
+                machineEvent.Reason = "Tanımsız Duruş";
+                machineEvent.EventType = MachineEventType.Tanımsız;
             }
             else if (!string.IsNullOrEmpty(request.Reason))
             {
-                machineEvent.Reason = request.Reason; // Ek açıklama varsa güncelle
+                machineEvent.Reason = request.Reason;
             }
 
             _context.MachineEvents.Update(machineEvent);
@@ -139,7 +147,7 @@ namespace ProductivityAPI.Controllers
         public async Task<IActionResult> UpdateReason([FromBody] UpdateReasonRequest request)
         {
             var openEvent = await _context.MachineEvents
-                .Where(e => e.MachineId == request.MachineId && e.EndTime == null)
+                .Where(e => e.MachineId == request.MachineId && e.Id == request.EventId && e.EndTime == null)
                 .FirstOrDefaultAsync();
 
             if (openEvent == null)
@@ -148,19 +156,19 @@ namespace ProductivityAPI.Controllers
             }
 
             openEvent.Reason = request.Reason;
-            
             // EventType'ı Reason'a göre belirle
             openEvent.EventType = request.Reason switch
             {
                 "Makine Arızası" => MachineEventType.Arıza,
                 "İplik Değişimi" => MachineEventType.İplikDeğişimi,
                 "Tanımsız Duruş" => MachineEventType.Tanımsız,
-                _ => MachineEventType.Diğer
+                "Makine durdu" => MachineEventType.Tanımsız,
+                _ => MachineEventType.Tanımsız // Varsayılan olarak Tanımsız ata
             };
-            
+
             _context.MachineEvents.Update(openEvent);
             await _context.SaveChangesAsync();
-            
+
             // ÖNEMLİ: O makinedeki çalışanların WorkerEvent Reason'larını da güncelle
             var workerEvents = await _context.WorkerEvents
                 .Include(we => we.WorkSession)
@@ -168,7 +176,7 @@ namespace ProductivityAPI.Controllers
                           && we.EndTime == null 
                           && we.Reason == "Makine Durdu")
                 .ToListAsync();
-            
+
             foreach (var workerEvent in workerEvents)
             {
                 workerEvent.Reason = $"Makine Durdu: {request.Reason}";
@@ -196,24 +204,12 @@ namespace ProductivityAPI.Controllers
                 .ToListAsync();
             return Ok(openEvents);
         }
-        private string GetEventReason(MachineEventType eventType)
-        {
-            return eventType switch
-            {
-                // TopluMola KALDIRILDI
-                MachineEventType.Arıza => "Arıza",
-                MachineEventType.İplikDeğişimi => "İplik değişimi",
-                MachineEventType.Diğer => "Diğer",
-                MachineEventType.Tanımsız => "Tanımsız Duruş",
-                _ => "Bilinmeyen"
-            };
-        }
     }
 
     public class StartMachineEventRequest
     {
         public int MachineId { get; set; }
-        public MachineEventType? EventType { get; set; } // ZORUNLU: TopluMola, Arıza, İplikDeğişimi, Diğer
+        public MachineEventType? EventType { get; set; } // ZORUNLU: TopluMola, Arıza, İplikDeğişimi
         public string? Description { get; set; }
     }
 
@@ -226,6 +222,7 @@ namespace ProductivityAPI.Controllers
     public class UpdateReasonRequest
     {
         public int MachineId { get; set; }
+        public int EventId { get; set; }
         public string Reason { get; set; } = string.Empty;
     }
 }

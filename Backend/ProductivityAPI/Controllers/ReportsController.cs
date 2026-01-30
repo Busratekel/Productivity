@@ -356,7 +356,6 @@ namespace ProductivityAPI.Controllers
                             MachineEventType.Arıza => "Makine Arızası",
                             MachineEventType.İplikDeğişimi => "İplik Değişimi",
                             MachineEventType.Tanımsız => "Tanımsız Duruş",
-                            MachineEventType.Diğer => ev.Reason ?? "Diğer",
                             _ => "Bilinmeyen"
                         };
                         
@@ -843,7 +842,7 @@ namespace ProductivityAPI.Controllers
                         }
                     }
                     // YENİ: Makine duruşları (Reason'da "Makine Durdu:" olanlar)
-                    else if (e.EventType == WorkerEventType.Diğer && e.Reason != null && e.Reason.StartsWith("Makine Durdu:"))
+                    else if (e.Reason != null && e.Reason.StartsWith("Makine Durdu:"))
                     {
                         // WorkerEvent'in StartTime ve EndTime'ından direkt duruş süresini hesapla
                         var eEnd = e.EndTime ?? (DateTime.Now < end ? DateTime.Now : end); // EndTime null ise şu anki zamanı veya rapor bitiş zamanını kullan
@@ -898,7 +897,7 @@ namespace ProductivityAPI.Controllers
                 foreach (var we in relatedEvents)
                 {
                     bool isPersonal = we.EventType == WorkerEventType.KişiselMola || we.EventType == WorkerEventType.İhtiyaçMolası;
-                    bool isMachine = we.EventType == WorkerEventType.Diğer && !string.IsNullOrWhiteSpace(we.Reason) && we.Reason.StartsWith("Makine Durdu:");
+                    bool isMachine = !string.IsNullOrWhiteSpace(we.Reason) && we.Reason.StartsWith("Makine Durdu:");
                     if (!isPersonal && !isMachine) continue;
 
                     var label = !string.IsNullOrWhiteSpace(we.Reason)

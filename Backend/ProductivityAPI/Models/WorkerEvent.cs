@@ -8,7 +8,6 @@ namespace ProductivityAPI.Models
         KişiselMola = 2,    // Verimliliği etkiler
         MakineArızası = 3,  // Verimliliği etkilemez
         İhtiyaçMolası = 4,  // Verimliliği etkiler
-        Diğer = 5          // Açıklamaya göre değerlendirilir
     }
 
     public class WorkerEvent
