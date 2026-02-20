@@ -1004,7 +1004,7 @@ body {
   border: 1px solid #ddd;
   border-radius: 10px;
   font-size: 1rem;
-  background: white;
+  background: gray;
   min-width: 150px;
 }
 
@@ -1872,7 +1872,7 @@ body {
   padding: 8px 16px;
   margin-right: 10px;
   border: 1px solid #ddd;
-  background: white;
+  background: gray;
   border-radius: 4px;
   cursor: pointer;
   transition: all 0.3s;
