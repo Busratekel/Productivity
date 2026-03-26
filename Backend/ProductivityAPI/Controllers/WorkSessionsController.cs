@@ -202,63 +202,51 @@ namespace ProductivityAPI.Controllers
                     // Eğer sinyal yoksa statü 0 session açılır
                     if (!plcIsRunning)
                     {
-                        var openSession = await _context.WorkSessions.FirstOrDefaultAsync(ws => ws.MachineId == request.MachineId && ws.IsActive && ws.EndTime == null && ws.Status == WorkSessionStatus.MakineBaşlatılmadı);
-                        if (openSession == null)
+                        var openSession = await _context.WorkSessions.FirstOrDefaultAsync(ws => ws.MachineId == request.MachineId && ws.EmployeeId == request.EmployeeId && ws.IsActive && ws.EndTime == null && ws.Status == WorkSessionStatus.MakineBaşlatılmadı);
+                        if (openSession != null)
                         {
-                            var workSessionInactive = new WorkSession
-                            {
-                                EmployeeId = request.EmployeeId,
-                                MachineId = request.MachineId,
-                                TailoringStationId = request.TailoringStationId,
-                                PackagingStationId = request.PackagingStationId,
-                                WorkType = request.WorkType,
-                                ProductName =productNameToSet,
-                                PackagingType = request.PackagingType,
-                                ProductionOrderId = request.ProductionOrderId,
-                                StartTime = DateTime.Now,
-                                IsActive = true,
-                                Status = WorkSessionStatus.MakineBaşlatılmadı
-                            };
-                            _context.WorkSessions.Add(workSessionInactive);
-                            await _context.SaveChangesAsync();
-                            await _hubContext.Clients.All.SendAsync("WorkSessionStarted", workSessionInactive.Id, request.EmployeeId, request.WorkType);
-                            return CreatedAtAction("GetWorkSession", new { id = workSessionInactive.Id }, workSessionInactive);
+                            // Aynı çalışan için zaten açık statü 0 session varsa tekrar açma
+                            return BadRequest("Bu çalışan için zaten açık statü 0 WorkSession var!");
                         }
-                        else
-                        {
-                            // Zaten açık statü 0 session varsa tekrar açma
-                            return BadRequest("Bu makine için zaten açık statü 0 WorkSession var!");
-                        }
-                    }
-
-                    // Eğer sinyal varsa statü 1 session açılır
-                    var openActiveSession = await _context.WorkSessions.FirstOrDefaultAsync(ws => ws.MachineId == request.MachineId && ws.IsActive && ws.EndTime == null && ws.Status == WorkSessionStatus.Aktif);
-                    if (openActiveSession == null)
-                    {
-                        var workSessionActive = new WorkSession
+                        var workSessionInactive = new WorkSession
                         {
                             EmployeeId = request.EmployeeId,
                             MachineId = request.MachineId,
                             TailoringStationId = request.TailoringStationId,
                             PackagingStationId = request.PackagingStationId,
                             WorkType = request.WorkType,
-                            ProductName = productNameToSet,
+                            ProductName =productNameToSet,
                             PackagingType = request.PackagingType,
                             ProductionOrderId = request.ProductionOrderId,
                             StartTime = DateTime.Now,
                             IsActive = true,
-                            Status = WorkSessionStatus.Aktif
+                            Status = WorkSessionStatus.MakineBaşlatılmadı
                         };
-                        _context.WorkSessions.Add(workSessionActive);
+                        _context.WorkSessions.Add(workSessionInactive);
                         await _context.SaveChangesAsync();
-                        await _hubContext.Clients.All.SendAsync("WorkSessionStarted", workSessionActive.Id, request.EmployeeId, request.WorkType);
-                        return CreatedAtAction("GetWorkSession", new { id = workSessionActive.Id }, workSessionActive);
+                        await _hubContext.Clients.All.SendAsync("WorkSessionStarted", workSessionInactive.Id, request.EmployeeId, request.WorkType);
+                        return CreatedAtAction("GetWorkSession", new { id = workSessionInactive.Id }, workSessionInactive);
                     }
-                    else
+
+                    // Eğer sinyal varsa statü 1 session açılır
+                    var workSessionActive = new WorkSession
                     {
-                        // Zaten açık aktif session varsa tekrar açma
-                        return BadRequest("Bu makine için zaten açık aktif WorkSession var!");
-                    }
+                        EmployeeId = request.EmployeeId,
+                        MachineId = request.MachineId,
+                        TailoringStationId = request.TailoringStationId,
+                        PackagingStationId = request.PackagingStationId,
+                        WorkType = request.WorkType,
+                        ProductName = productNameToSet,
+                        PackagingType = request.PackagingType,
+                        ProductionOrderId = request.ProductionOrderId,
+                        StartTime = DateTime.Now,
+                        IsActive = true,
+                        Status = WorkSessionStatus.Aktif
+                    };
+                    _context.WorkSessions.Add(workSessionActive);
+                    await _context.SaveChangesAsync();
+                    await _hubContext.Clients.All.SendAsync("WorkSessionStarted", workSessionActive.Id, request.EmployeeId, request.WorkType);
+                    return CreatedAtAction("GetWorkSession", new { id = workSessionActive.Id }, workSessionActive);
         }
         // POST: api/worksessions/end
         [HttpPost("end")]

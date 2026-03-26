@@ -41,7 +41,6 @@ namespace ProductivityAPI.Services
                 {
                     var isRunning = await plcService.IsMachineRunningAsync(machine.Id);
                     // Vardiya saat kontrolü: sadece vardiya saatindeyse statü 0 session aç
-                    // Aktif vardiyayı çek
                     var activeShift = await db.Shifts.FirstOrDefaultAsync(s => s.IsActive);
                     if (activeShift != null)
                     {
@@ -55,7 +54,6 @@ namespace ProductivityAPI.Services
                         }
                         else
                         {
-                            // Gece vardiyası (örn. 22:00-06:00)
                             isInShift = hour >= shiftStart || hour < shiftEnd;
                         }
                         if (!isInShift)
@@ -69,6 +67,28 @@ namespace ProductivityAPI.Services
                         var openSession = await db.MachineSessions.FirstOrDefaultAsync(ms => ms.MachineId == machine.Id && ms.EndTime == null);
                         if (openSession == null)
                         {
+                            // --- YENİ: Statü 0 session açmadan önce açık eventları kapat ---
+                            // MachineEvents
+                            var openMachineEvents = await db.MachineEvents.Where(e => e.MachineId == machine.Id && e.EndTime == null).ToListAsync();
+                            foreach (var ev in openMachineEvents)
+                            {
+                                ev.EndTime = now;
+                                // Reason'ı değiştirme, orijinal sebep kalsın
+                                db.MachineEvents.Update(ev);
+                            }
+                            // WorkerEvents (makineye bağlı çalışanlar için)
+                            var openWorkSessions = await db.WorkSessions.Where(ws => ws.MachineId == machine.Id && ws.EndTime == null).ToListAsync();
+                            foreach (var ws in openWorkSessions)
+                            {
+                                var openWorkerEvents = await db.WorkerEvents.Where(we => we.EmployeeId == ws.EmployeeId && we.EndTime == null).ToListAsync();
+                                foreach (var we in openWorkerEvents)
+                                {
+                                    we.EndTime = now;
+                                    db.WorkerEvents.Update(we);
+                                }
+                            }
+                            await db.SaveChangesAsync();
+                            // --- Statü 0 session aç ---
                             var session = new MachineSession
                             {
                                 MachineId = machine.Id,

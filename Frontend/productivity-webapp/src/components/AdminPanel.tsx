@@ -4196,7 +4196,7 @@ const AdminPanel: React.FC = () => {
                         <div style={{ display:'flex', alignItems:'center', gap:'8px' }}>
                           <span style={{ width:16, height:16, background:'#64748b', display:'inline-block', borderRadius:3 }}></span>
                           <span style={{ fontSize: '18px', color:'#64748b' }}>&rarr;</span>
-                          <span style={{ fontSize: '14px' }}>Boş Süre (Vardiya): <strong>{fmtHM(idle)}</strong></span>
+                          <span style={{ fontSize: '14px' }}>Kalan Süre(Vardiya): <strong>{fmtHM(idle)}</strong></span>
                         </div>
                       )}
                       <div style={{ display:'flex', alignItems:'center', gap:'8px' }}>
