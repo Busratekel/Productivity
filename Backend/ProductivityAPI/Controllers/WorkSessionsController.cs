@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using ProductivityAPI.Data;
 using ProductivityAPI.Hubs;
 using ProductivityAPI.Models;
+using ProductivityAPI.Services;
 
 namespace ProductivityAPI.Controllers
 {
@@ -14,10 +15,13 @@ namespace ProductivityAPI.Controllers
         private readonly ProductivityDbContext _context;
         private readonly IHubContext<ProductivityHub> _hubContext;
 
-        public WorkSessionsController(ProductivityDbContext context, IHubContext<ProductivityHub> hubContext)
+        private readonly PLCService _plcService;
+
+        public WorkSessionsController(ProductivityDbContext context, IHubContext<ProductivityHub> hubContext, PLCService plcService)
         {
             _context = context;
             _hubContext = hubContext;
+            _plcService = plcService;
         }
 
         // GET: api/worksessions
@@ -41,6 +45,20 @@ namespace ProductivityAPI.Controllers
                 .AsSplitQuery() // Perform split queries to avoid cartesian explosion if needed
                 .Where(ws => ws.IsActive && ws.EndTime == null)
                 .ToListAsync();
+        }
+
+        // GET: api/worksessions/active-for-machine?machineId=8 gibi makineye özel aktif çalışan
+        [HttpGet("active-for-machine")]
+        public async Task<ActionResult<object>> GetActiveWorkSessionForMachine([FromQuery] int machineId)
+        {
+            var session = await _context.WorkSessions
+                .Include(ws => ws.Employee)
+                .Where(ws => ws.IsActive && ws.EndTime == null && ws.MachineId == machineId)
+                .OrderByDescending(ws => ws.StartTime)
+                .FirstOrDefaultAsync();
+            if (session == null)
+                return Ok(new { employeeName = (string?)null });
+            return Ok(new { employeeName = session.Employee != null ? session.Employee.Name : null });
         }
 
         // GET: api/worksessions/ended?start=2025-01-01&end=2025-01-31
@@ -94,7 +112,33 @@ namespace ProductivityAPI.Controllers
         // POST: api/worksessions/start
         [HttpPost("start")]
         public async Task<ActionResult<WorkSession>> StartWorkSession([FromBody] StartWorkSessionRequest request)
+         
         {
+            // VARDİYA SAATİ KONTROLÜ EKLENDİ (değişken çakışmasını önlemek için now -> nowShiftCheck)
+            var nowShiftCheck = DateTime.Now;
+            var activeShift = await _context.Shifts.FirstOrDefaultAsync(s => s.IsActive && nowShiftCheck.Date >= s.StartDate && nowShiftCheck.Date <= s.EndDate);
+            if (activeShift == null)
+            {
+                return BadRequest("Şu anda aktif bir vardiya yok. Vardiya saatleri dışında session açılamaz.");
+            }
+            var shiftStart = activeShift.StartTime;
+            var shiftEnd = activeShift.EndTime;
+            var currentTime = TimeOnly.FromDateTime(nowShiftCheck);
+            bool isInShift = false;
+            if (shiftStart < shiftEnd)
+            {
+                isInShift = currentTime >= shiftStart && currentTime <= shiftEnd;
+            }
+            else
+            {
+                // Gece vardiyası (örn. 22:00-06:00)
+                isInShift = currentTime >= shiftStart || currentTime <= shiftEnd;
+            }
+            if (!isInShift)
+            {
+                var errorMessage = $"Şu an vardiya saatleri dışında. Vardiya: {shiftStart} - {shiftEnd}. Şu an: {currentTime}";
+                return BadRequest(new { message = errorMessage });
+            }
             // Önce çalışanın aktif oturumunu kontrol et
             var activeSession = await _context.WorkSessions
                 .FirstOrDefaultAsync(ws => ws.EmployeeId == request.EmployeeId && ws.IsActive && ws.EndTime == null);
@@ -108,7 +152,7 @@ namespace ProductivityAPI.Controllers
                 _context.WorkSessions.Update(activeSession);
             }
 
-            // Çalışanın açık (EndTime null) kişisel olaylarını (molaları) kapat
+            // YALNIZCA yeni WorkSession başlatılırken açık WorkerEvent'leri kapat
             var openWorkerEvents = await _context.WorkerEvents
                 .Where(we => we.EmployeeId == request.EmployeeId && we.EndTime == null)
                 .ToListAsync();
@@ -147,31 +191,75 @@ namespace ProductivityAPI.Controllers
                     productNameToSet = "Emirsiz Çalışma";
                 }
             }
+                    // PLC sinyali kontrolü (gerçek kontrol)
+                    bool plcIsRunning = false;
+                    if (request.MachineId.HasValue)
+                    {
+                        // PLC sinyali kontrolü
+                        plcIsRunning = await _plcService.IsMachineRunningAsync(request.MachineId.Value);
+                    }
 
-            var workSession = new WorkSession
-            {
-                EmployeeId = request.EmployeeId,
-                MachineId = request.MachineId,
-                TailoringStationId = request.TailoringStationId,
-                PackagingStationId = request.PackagingStationId,
-                WorkType = request.WorkType,
-                ProductName = productNameToSet,
-                PackagingType = request.PackagingType,
-                ProductionOrderId = request.ProductionOrderId,
-                StartTime = DateTime.Now,
-                IsActive = true
-            };
+                    // Eğer sinyal yoksa statü 0 session açılır
+                    if (!plcIsRunning)
+                    {
+                        var openSession = await _context.WorkSessions.FirstOrDefaultAsync(ws => ws.MachineId == request.MachineId && ws.IsActive && ws.EndTime == null && ws.Status == WorkSessionStatus.MakineBaşlatılmadı);
+                        if (openSession == null)
+                        {
+                            var workSessionInactive = new WorkSession
+                            {
+                                EmployeeId = request.EmployeeId,
+                                MachineId = request.MachineId,
+                                TailoringStationId = request.TailoringStationId,
+                                PackagingStationId = request.PackagingStationId,
+                                WorkType = request.WorkType,
+                                ProductName =productNameToSet,
+                                PackagingType = request.PackagingType,
+                                ProductionOrderId = request.ProductionOrderId,
+                                StartTime = DateTime.Now,
+                                IsActive = true,
+                                Status = WorkSessionStatus.MakineBaşlatılmadı
+                            };
+                            _context.WorkSessions.Add(workSessionInactive);
+                            await _context.SaveChangesAsync();
+                            await _hubContext.Clients.All.SendAsync("WorkSessionStarted", workSessionInactive.Id, request.EmployeeId, request.WorkType);
+                            return CreatedAtAction("GetWorkSession", new { id = workSessionInactive.Id }, workSessionInactive);
+                        }
+                        else
+                        {
+                            // Zaten açık statü 0 session varsa tekrar açma
+                            return BadRequest("Bu makine için zaten açık statü 0 WorkSession var!");
+                        }
+                    }
 
-            _context.WorkSessions.Add(workSession);
-
-            await _context.SaveChangesAsync();
-
-            // SignalR ile bildirim gönder
-            await _hubContext.Clients.All.SendAsync("WorkSessionStarted", workSession.Id, request.EmployeeId, request.WorkType);
-
-            return CreatedAtAction("GetWorkSession", new { id = workSession.Id }, workSession);
+                    // Eğer sinyal varsa statü 1 session açılır
+                    var openActiveSession = await _context.WorkSessions.FirstOrDefaultAsync(ws => ws.MachineId == request.MachineId && ws.IsActive && ws.EndTime == null && ws.Status == WorkSessionStatus.Aktif);
+                    if (openActiveSession == null)
+                    {
+                        var workSessionActive = new WorkSession
+                        {
+                            EmployeeId = request.EmployeeId,
+                            MachineId = request.MachineId,
+                            TailoringStationId = request.TailoringStationId,
+                            PackagingStationId = request.PackagingStationId,
+                            WorkType = request.WorkType,
+                            ProductName = productNameToSet,
+                            PackagingType = request.PackagingType,
+                            ProductionOrderId = request.ProductionOrderId,
+                            StartTime = DateTime.Now,
+                            IsActive = true,
+                            Status = WorkSessionStatus.Aktif
+                        };
+                        _context.WorkSessions.Add(workSessionActive);
+                        await _context.SaveChangesAsync();
+                        await _hubContext.Clients.All.SendAsync("WorkSessionStarted", workSessionActive.Id, request.EmployeeId, request.WorkType);
+                        return CreatedAtAction("GetWorkSession", new { id = workSessionActive.Id }, workSessionActive);
+                    }
+                    else
+                    {
+                        // Zaten açık aktif session varsa tekrar açma
+                        return BadRequest("Bu makine için zaten açık aktif WorkSession var!");
+                    }
         }
-
         // POST: api/worksessions/end
         [HttpPost("end")]
         public async Task<IActionResult> EndWorkSession([FromBody] EndWorkSessionRequest request)
@@ -195,11 +283,19 @@ namespace ProductivityAPI.Controllers
                 _context.WorkerEvents.UpdateRange(openWorkerEvents);
             }
 
+            // Manuel bitirme: sadece aktif session kapanır, statü 0 session açılmaz
             workSession.EndTime = DateTime.Now;
             workSession.DurationHours = (workSession.EndTime.Value - workSession.StartTime).TotalHours;
             workSession.EndReason = request.Reason;
             workSession.IsActive = false;
             workSession.ProductionCount = request.ProductionCount; // Üretim miktarını kaydet
+
+            // Sadece statü 0 (MakineBaşlatılmadı) olan session kapanınca statü 0 kalır.
+            // Diğer tüm kapanışlarda statü 1 (Aktif) olarak bırakılır.
+            if (workSession.Status != WorkSessionStatus.MakineBaşlatılmadı)
+            {
+                workSession.Status = WorkSessionStatus.Aktif;
+            }
 
             _context.WorkSessions.Update(workSession);
 

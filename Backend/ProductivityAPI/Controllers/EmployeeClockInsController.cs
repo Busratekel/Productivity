@@ -71,14 +71,15 @@ namespace ProductivityAPI.Controllers
         {
             try
             {
-                var employee = await _db.Employees.FindAsync(request.EmployeeId);
+                var employee = await _db.Employees
+                    .FirstOrDefaultAsync(e => e.CardNumber == request.CardNumber && e.Password == request.Password && e.IsActive);
                 if (employee == null)
-                    return NotFound(new { error = "Çalışan bulunamadı" });
+                    return NotFound(new { error = "Sicil numarası veya şifre hatalı" });
 
                 // Bugün zaten Clock In yapmış mı kontrol et
                 var today = DateTime.UtcNow.Date;
                 var existingClockIn = await _db.EmployeeClockIns
-                    .Where(ec => ec.EmployeeId == request.EmployeeId && 
+                    .Where(ec => ec.EmployeeId == employee.Id && 
                                  ec.ClockInTime >= today && 
                                  ec.ClockOutTime == null)
                     .FirstOrDefaultAsync();
@@ -91,7 +92,7 @@ namespace ProductivityAPI.Controllers
                 // Yeni ClockIn kaydı oluştur
                 var clockIn = new EmployeeClockIn
                 {
-                    EmployeeId = request.EmployeeId,
+                    EmployeeId = employee.Id,
                     ClockInTime = DateTime.UtcNow,
                     CreatedAt = DateTime.UtcNow
                 };
@@ -147,7 +148,8 @@ namespace ProductivityAPI.Controllers
 
     public class ClockInRequest
     {
-        public int EmployeeId { get; set; }
+        public string ?CardNumber { get; set; }
+        public string ?Password { get; set; }
     }
 
     public class ClockOutRequest

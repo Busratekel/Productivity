@@ -106,6 +106,10 @@ namespace ProductivityAPI.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)");
 
+                    b.Property<string>("Password")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
                     b.Property<string>("Position")
                         .HasMaxLength(50)
                         .HasColumnType("nvarchar(50)");
@@ -206,6 +210,18 @@ namespace ProductivityAPI.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("nvarchar(50)");
 
+                    b.Property<bool>("isPlannedToWork")
+                        .HasColumnType("bit")
+                        .HasAnnotation("Relational:JsonPropertyName", "isPlannedToWork");
+
+                    b.Property<DateTime?>("scheduleEndDate")
+                        .HasColumnType("datetime2")
+                        .HasAnnotation("Relational:JsonPropertyName", "scheduleEndDate");
+
+                    b.Property<DateTime?>("scheduleStartDate")
+                        .HasColumnType("datetime2")
+                        .HasAnnotation("Relational:JsonPropertyName", "scheduleStartDate");
+
                     b.HasKey("Id");
 
                     b.ToTable("Machines");
@@ -281,6 +297,9 @@ namespace ProductivityAPI.Migrations
 
                     b.Property<DateTime>("StartTime")
                         .HasColumnType("datetime2");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("int");
 
                     b.HasKey("Id");
 
@@ -477,6 +496,9 @@ namespace ProductivityAPI.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
 
+                    b.Property<DateTime>("EndDate")
+                        .HasColumnType("datetime2");
+
                     b.Property<TimeOnly>("EndTime")
                         .HasColumnType("time");
 
@@ -487,6 +509,9 @@ namespace ProductivityAPI.Migrations
                         .IsRequired()
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)");
+
+                    b.Property<DateTime>("StartDate")
+                        .HasColumnType("datetime2");
 
                     b.Property<TimeOnly>("StartTime")
                         .HasColumnType("time");
@@ -629,6 +654,9 @@ namespace ProductivityAPI.Migrations
 
                     b.Property<DateTime>("StartTime")
                         .HasColumnType("datetime2");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("int");
 
                     b.Property<int?>("TailoringStationId")
                         .HasColumnType("int");

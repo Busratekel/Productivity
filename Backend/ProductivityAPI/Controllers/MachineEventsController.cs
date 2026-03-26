@@ -46,6 +46,7 @@ namespace ProductivityAPI.Controllers
         [HttpPost("start")]
         public async Task<ActionResult<MachineEvent>> StartMachineEvent([FromBody] StartMachineEventRequest request)
         {
+            Console.WriteLine($"[MachineEventsController] Event açma isteği: MachineId={request.MachineId}, EventType={request.EventType}, Description={request.Description}");
             using (var transaction = await _context.Database.BeginTransactionAsync())
             {
                 // Önce aktif bir event var mı kontrol et (transaction içinde)
@@ -55,13 +56,29 @@ namespace ProductivityAPI.Controllers
 
                 if (activeEvent != null)
                 {
+                    Console.WriteLine($"[MachineEventsController] HATA: MachineId={request.MachineId} için zaten açık event var! (EventId={activeEvent.Id})");
                     return BadRequest("Bu makine için zaten aktif bir duruş kaydı var.");
                 }
 
                 // EventType zorunlu (duruş sebebi)
                 if (!request.EventType.HasValue)
                 {
+                    Console.WriteLine($"[MachineEventsController] HATA: MachineId={request.MachineId} için EventType zorunlu!");
                     return BadRequest("Duruş sebebi (EventType) zorunludur.");
+                }
+
+                // --- YENİ: Event açılmadan önce açık MachineSession varsa kapat ---
+                var openSession = await _context.MachineSessions
+                    .Where(ms => ms.MachineId == request.MachineId && ms.EndTime == null)
+                    .FirstOrDefaultAsync();
+                if (openSession != null)
+                {
+                    openSession.EndTime = DateTime.Now;
+                    openSession.IsActive = false;
+                    openSession.EndReason = "Event Açıldı (Otomatik Kapatma)";
+                    _context.MachineSessions.Update(openSession);
+                    await _context.SaveChangesAsync();
+                    Console.WriteLine($"[MachineEventsController] UYARI: MachineId={request.MachineId} için açık MachineSession kapatıldı (SessionId={openSession.Id})");
                 }
 
                 // Yeni duruş kaydı başlat
@@ -78,6 +95,8 @@ namespace ProductivityAPI.Controllers
                 await _context.SaveChangesAsync();
 
                 await transaction.CommitAsync();
+
+                Console.WriteLine($"[MachineEventsController] BAŞARILI: MachineId={request.MachineId} için event açıldı! EventId={machineEvent.Id}");
 
                 // SignalR ile bildirim gönder
                 await _hubContext.Clients.All.SendAsync("MachineEventStarted", 

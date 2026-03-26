@@ -1,4 +1,7 @@
 import React, { useState, useEffect } from 'react';
+import api from '../services/api';
+import MachineStartWarnings from './MachineStartWarnings';
+import AllMachinesStatusPanel from "./AllMachinesStatusPanel";
 
 interface Employee {
   id: number;
@@ -17,6 +20,9 @@ interface Machine {
   speed?: number;
   productionCount?: number;
   lastUpdated?: string;
+  scheduleStartDate?: string;
+  scheduleEndDate?: string;
+  isPlannedToWork?: boolean;
 }
 
 interface WorkSession {
@@ -74,7 +80,7 @@ interface BackendPlcStatus {
   lastUpdated?: string;
   fault?: boolean;
 }
-
+<AllMachinesStatusPanel />
 const WorkerInterface: React.FC = () => {
   // Ana durumlar
   const [currentEmployee, setCurrentEmployee] = useState<Employee | null>(null);
@@ -163,13 +169,22 @@ const WorkerInterface: React.FC = () => {
 
   // Popup overlay açıkken body scroll'unu engelle
   useEffect(() => {
-    if (openMachineEvents.length > 0) {
-      document.body.style.overflow = 'hidden';
-    } else {
-      document.body.style.overflow = '';
-    }
+    // Hem duruş sebebi popup'ı hem de MachineStartWarnings popup'ı DOM'da mı?
+    const checkPopups = () => {
+      const warningPopup = document.querySelector('.machine-start-warning-popup');
+      if (openMachineEvents.length > 0 || warningPopup) {
+        document.body.style.overflow = 'hidden';
+      } else {
+        document.body.style.overflow = '';
+      }
+    };
+    checkPopups();
+    // MachineStartWarnings popup'ı DOM'dan kalkınca da kontrol et
+    const observer = new MutationObserver(checkPopups);
+    observer.observe(document.body, { childList: true, subtree: true });
     return () => {
       document.body.style.overflow = '';
+      observer.disconnect();
     };
   }, [openMachineEvents.length]);
   // Çalışanın son çalıştığı makineyi hatırla (kişisel mola dönüşü için)
@@ -269,7 +284,7 @@ const WorkerInterface: React.FC = () => {
                   marginBottom: '20px',
                   fontWeight: 'bold',
                   fontSize: '18px',
-                  animation: 'pulse 1s infinite',
+                  animation: 'pulse 1s infinite'
                 }}
               >
                       🚨 MAKİNE HALA ÇALIŞIYOR! 🚨<br/>
@@ -621,38 +636,59 @@ const WorkerInterface: React.FC = () => {
     }
   };
 
-  const handleCardLogin = async (employee: Employee) => {
-    // ÖNCE: Kart okutunca otomatik ClockIn oluştur (sabah mesaiye geldi)
+  const handleCardLogin = async (cardNumber: string, password: string) => {
+    let employee = employees.find(emp => emp.cardNumber === cardNumber);
     try {
       const clockInRes = await fetch('http://localhost:7001/api/employeeclockins/clock-in', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ employeeId: employee.id })
+        body: JSON.stringify({ cardNumber, password })
       });
       if (clockInRes.ok) {
         const clockInData = await clockInRes.json();
+        // Başarılı girişte ilgili employee'yi bul
+        if (!employee) {
+          employee = employees.find(emp => emp.cardNumber === cardNumber);
+        }
+      } else {
+        const errData = await clockInRes.json();
+        setError(errData.error || 'Giriş başarısız');
+        return;
       }
     } catch (err) {
+      setError('ClockIn kaydedilemedi');
       console.error('ClockIn kaydedilemedi:', err);
-      // ClockIn hatası mesaiyi engellemez, devam et
+      return;
     }
+
+    if (!employee) return;
+
+    // Çalışanın açık WorkerEvent'i (mola, ihtiyaç molası vs.) var mı kontrol et
+    let hasActiveWorkerEvent = false;
+    try {
+      const res = await fetch(`http://localhost:7001/api/workerevents/active/${employee.id}`);
+      if (res.ok) {
+        const events = await res.json();
+        if (Array.isArray(events) && events.length > 0) {
+          hasActiveWorkerEvent = true;
+        }
+      }
+    } catch {}
 
     // Çalışanın aktif oturumu var mı? API'den senkronize edilen activeSessions üzerinden kontrol
     const active = activeSessions.find(s => (s.employeeId ?? s.EmployeeId) === employee.id && (s.endTime ?? s.EndTime) == null);
 
-    // Önce kişisel mola dönüşünü dene
-    const resumed = await resumeFromPersonalBreakIfAny(employee);
-    if (resumed) {
-      setCurrentEmployee(employee);
-      setStep('session-active');
-      setSuccess(`${employee.name} kişisel aradan döndü, mesai devam ediyor.`);
+    setCurrentEmployee(employee);
+    setError(null);
+    if (hasActiveWorkerEvent) {
+      // Açık event varsa, iş alanı/makine seçimine yönlendir (kesinlikle session-active ekranına geçme)
+      setSuccess(`Moladasınız, yeni makine veya iş alanı seçebilirsiniz.`);
+      setStep('work-area-selection');
       return;
     }
-    
     if (active) {
       // Aktif oturum varsa session-active ekranına git (mesaiyi duraklat veya bitir seçenekleri)
       const machineId = active.machineId ?? active.MachineId;
-      setCurrentEmployee(employee);
       setSelectedMachineId(machineId);
       setActiveSession({
         id: active.id ?? active.Id,
@@ -663,15 +699,12 @@ const WorkerInterface: React.FC = () => {
       });
       setSessionStartTime(new Date(active.startTime ?? active.StartTime));
       setSuccess(`${employee.name}, aktif mesainiz devam ediyor - ${machines.find(m => m.id === machineId)?.name || 'Makine'}`);
-      // Aktif mesai ekranına git
       setStep('session-active');
-    } else {
-      // Aktif mesai yok: iş alanı seçimine yönlendir
-      setCurrentEmployee(employee);
-    setError(null);
-      setSuccess(`Hoş geldiniz, ${employee.name}! Hangi alanda çalışacaksınız?`);
-      setStep('work-area-selection');
+      return;
     }
+    // Aktif mesai yok: iş alanı seçimine yönlendir
+    setSuccess(`Hoş geldiniz, ${employee.name}! Hangi alanda çalışacaksınız?`);
+    setStep('work-area-selection');
   };
 
   // İş alanı seçimi
@@ -803,7 +836,7 @@ const WorkerInterface: React.FC = () => {
         machineId: machineId || 0,
         tailoringStationId: tailoringStationId || undefined,
         packagingStationId: packagingStationId || undefined,
-        workType: workType === 'dokuma' ? 'Dokuma' : workType === 'terzilik' ? 'Terzilik' : 'Paketleme',
+        workType: workType.charAt(0).toUpperCase() + workType.slice(1), // "Dokuma", "Terzilik", "Paketleme"
         productName: productName || undefined,
         packagingType: packagingType || undefined,
         startTime: new Date().toISOString(),
@@ -910,7 +943,7 @@ const WorkerInterface: React.FC = () => {
             productionOrderId: productionOrderId
           })
         });
-        
+
         if (apiRes.ok) {
           const backendSession = await apiRes.json();
           realSession = {
@@ -922,44 +955,41 @@ const WorkerInterface: React.FC = () => {
           };
           setActiveSession(realSession);
           setSessionStartTime(new Date(backendSession.startTime));
+          const orderInfo = productionOrderId 
+            ? ` - Emir: ${availableOrders.find(o => o.id === productionOrderId)?.orderCode}` 
+            : ' - Emirsiz çalışma';
+          setSuccess(`Mesai başlatıldı: ${machines.find(m => m.id === machineId)?.name}${orderInfo} - StartTime: ${new Date().toLocaleTimeString('tr-TR')}`);
+          setLastMachineByEmployee(prev => ({ ...prev, [currentEmployee.id]: machineId }));
+          // Makineyi çalışan atanmış olarak güncelle (isRunning'i değiştirme - PLC'den gelecek!)
+          setMachines(prev => prev.map(machine => 
+            machine.id === machineId 
+              ? { ...machine, assignedEmployeeId: currentEmployee.id }
+              : machine
+          ));
+          // 4 sn sonra otomatik giriş ekranına dön (oturum devam eder - SADECE UI temizle)
+          setTimeout(() => {
+            setCurrentEmployee(null);
+            setStep('card-menu');
+            setSuccess('Kart giriş ekranına dönüldü. Mesai devam ediyor.');
+            // activeSession'ı TEMİZLEME - oturum devam ediyor!
+          }, 4000);
+        } else {
+          // Hata durumunda backend'den gelen mesajı göster
+          let errorMsg = 'Mesai başlatılamadı.';
+          try {
+            const errJson = await apiRes.json();
+            if (errJson && errJson.message) errorMsg = errJson.message;
+          } catch {}
+          setError(errorMsg);
+          setLoading(false);
+          return;
         }
       } catch (apiError) {
         console.error('API Error:', apiError);
-        // Hata durumunda lokal session oluştur
-        realSession = {
-          id: Math.floor(Math.random() * 1000),
-          employeeId: currentEmployee.id,
-          machineId: machineId,
-          startTime: new Date().toISOString(),
-          productionOrderId: productionOrderId || undefined
-        };
-        setActiveSession(realSession);
-        setSessionStartTime(new Date());
+        setError('Mesai başlatılırken teknik bir hata oluştu.');
+        setLoading(false);
+        return;
       }
-      
-      const orderInfo = productionOrderId 
-        ? ` - Emir: ${availableOrders.find(o => o.id === productionOrderId)?.orderCode}` 
-        : ' - Emirsiz çalışma';
-      setSuccess(`Mesai başlatıldı: ${machines.find(m => m.id === machineId)?.name}${orderInfo} - StartTime: ${new Date().toLocaleTimeString('tr-TR')}`);
-      setLastMachineByEmployee(prev => ({ ...prev, [currentEmployee.id]: machineId }));
-      
-      // Makineyi çalışan atanmış olarak güncelle (isRunning'i değiştirme - PLC'den gelecek!)
-      setMachines(prev => prev.map(machine => 
-        machine.id === machineId 
-          ? { ...machine, assignedEmployeeId: currentEmployee.id }
-          : machine
-      ));
-      
-      // 4 sn sonra otomatik giriş ekranına dön (oturum devam eder - SADECE UI temizle)
-      setTimeout(() => {
-        setCurrentEmployee(null);
-        setStep('card-menu');
-        setSuccess('Kart giriş ekranına dönüldü. Mesai devam ediyor.');
-        // activeSession'ı TEMİZLEME - oturum devam ediyor!
-      }, 4000);
-      
-    } catch (err) {
-      setError('Mesai başlatılırken hata oluştu.');
     } finally {
       setLoading(false);
     }
@@ -1096,24 +1126,7 @@ const WorkerInterface: React.FC = () => {
   // Event kapatma sadece handleMachineRestartConfirm'de yapılıyor (popup'tan sonra)
 
   // Kart okutma → varsa kişisel mola bitir ve aynı makinede devam
-  const resumeFromPersonalBreakIfAny = async (employee: Employee) => {
-    const lastMachine = lastMachineByEmployee[employee.id];
-    if (!lastMachine) return false;
-    try {
-      const res = await fetch('http://localhost:7001/api/workerevents/end', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ employeeId: employee.id, machineId: lastMachine })
-      });
-      if (res.ok) {
-        await syncActiveSessions();
-        return true;
-      }
-    } catch {
-      /* ignore */
-    }
-    return false;
-  };
+
 
   const handleProductionSubmit = async () => {
     if (!productionCount.trim() || isNaN(Number(productionCount))) {
@@ -1187,18 +1200,32 @@ const WorkerInterface: React.FC = () => {
     return elapsedTime;
   };
 
-  const getMachineStatusIcon = (machine: Machine) => {
-    if (!machine.isConnected) return '⚫';
-    return machine.isRunning ? '🟢' : '🔴';
-  };
 
-  const getMachineStatusText = (machine: Machine) => {
-    if (!machine.isConnected) return 'PLC Bağlantısı Yok';
-    return machine.isRunning ? 'Çalışıyor' : 'Durdu';
-  };
+  // Vardiya saatleri (API'den alınacak)
+  const [shiftStart, setShiftStart] = useState<number | null>(null);
+  const [shiftEnd, setShiftEnd] = useState<number | null>(null);
+
+  // Vardiya saatini API'den çek
+  useEffect(() => {
+    const fetchShiftStatus = async () => {
+      try {
+        const res = await fetch('http://localhost:7001/api/dashboard/shift-status');
+        if (res.ok) {
+          const data = await res.json();
+          setShiftStart(Number(data.shiftStart));
+          setShiftEnd(Number(data.shiftEnd));
+        }
+      } catch (err) {
+        console.error('Vardiya saati alınamadı:', err);
+      }
+    };
+    fetchShiftStatus();
+  }, []);
 
   return (
     <div className="worker-interface">
+      {/* MachineStartWarnings popup'ı her zaman DOM'da, overlay çakışmasın diye z-index düşük tutuldu */}
+      <MachineStartWarnings showCloseButton />
       {/* Header */}
       <div className="worker-header">
         <div className="header-content">
@@ -1233,45 +1260,61 @@ const WorkerInterface: React.FC = () => {
         
         {/* Adım 1: Kart Okutma */}
         {step === 'card-menu' && (
-          <div className="card-menu">
-            <div className="card-reader">
-              <h2>💳 Kart Okutarak Giriş Yapın</h2>
-              <div className="card-reader-box">
-                <div className="reader-icon">📱</div>
-                <p>Kartınızı okuyucuya yaklaştırın</p>
-                <div className="simulation-info">
-                  <small>Simülasyon: Aşağıdaki kartlardan birine tıklayın</small>
-                </div>
-              </div>
+          <div className="card-menu" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: 400 }}>
+            <div
+              style={{
+                border: '2px solid #bdbdbd',
+                background: '#f8f8fa',
+                borderRadius: 16,
+                boxShadow: '0 2px 8px #bdbdbd22',
+                padding: '32px 32px 28px 32px',
+                minWidth: 320,
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                marginBottom: 150,
+              }}
+            >
+              <h2 style={{marginBottom: 24, marginTop: 0, fontWeight: 500, color: '#222', letterSpacing: 1}}>
+                <span role="img" aria-label="user" style={{marginRight: 8, fontSize: 15}}>👤</span>
+                Sicil Numarası ve Şifre ile Giriş Yapın
+              </h2>
+              <form
+                onSubmit={e => {
+                  e.preventDefault();
+                  const sicil = (e.target as any).elements.sicil.value.trim();
+                  const password = (e.target as any).elements.password.value;
+                  if (!sicil) { setError('Lütfen sicil numarası girin'); return; }
+                  if (!password) { setError('Lütfen şifre girin'); return; }
+                  setError(null);
+                  handleCardLogin(sicil, password);
+                }}
+                style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 16 }}
+              >
+                <input
+                  name="sicil"
+                  type="text"
+                  placeholder="Sicil Numarası"
+                  style={{ fontSize: 18, padding: '7px 16px', borderRadius: 7, border: '2px solid #bbb', width: 200, textAlign: 'center', letterSpacing: 1, background: '#333', color: '#eee', marginBottom: 0 }}
+                  autoFocus
+                />
+                <input
+                  name="password"
+                  type="password"
+                  placeholder="Şifre"
+                  style={{ fontSize: 18, padding: '7px 16px', borderRadius: 7, border: '2px solid #bbb', width: 200, textAlign: 'center', letterSpacing: 1, background: '#333', color: '#eee', marginBottom: 0 }}
+                  autoFocus
+                />
+                <button type="submit" style={{ fontSize: 15, padding: '9px 18px', borderRadius: 8, background: '#4a90e2', color: '#fff', border: 'none', fontWeight: 700, cursor: 'pointer', marginTop: 8 }}>Giriş Yap</button>
+              </form>
             </div>
-            
-            <div className="employee-cards">
-              {employees.map(employee => (
-                <div key={employee.id} className={`employee-card ${getEmployeeStatus(employee).isActive ? 'active' : ''}`} onClick={() => handleCardLogin(employee)}>
-                  <div className="employee-header">
-                    <div className="avatar">👤</div>
-                    <div className="info">
-                      <h3>{employee.name}</h3>
-                      <p>{employee.department}</p>
-                      <p>Kart: {employee.cardNumber}</p>
-                    </div>
-                  </div>
-                  <div className="employee-status">
-                              {(() => { const status = getEmployeeStatus(employee);
-                                if (status.isActive) {
-                                  return (
-                                    <>
-                                      <span className="active-session">🟢 Aktif Mesai</span>
-                                      <div className="machine-name">{status.machineName}</div>
-                                    </>
-                                  );
-                                }
-                                return <span className="available">⚪ Müsait</span>;
-                              })()}
-                          </div>
-                        </div>
-                      ))}
-            </div>
+          </div>
+        )}
+          {/* Makine Durum Paneli: Tüm makinelerin anlık durumu */}
+        {/* Grafik paneli sadece giriş ekranında gösterilsin */}
+        {step === 'card-menu' && (
+          <div>
+            <AllMachinesStatusPanel />
           </div>
         )}
 
@@ -1331,34 +1374,79 @@ const WorkerInterface: React.FC = () => {
             </h3>
             
             <div className="machine-button-grid">
-              {machines.map(machine => (
+              
+             {machines.map(machine => {
+              // Schedule kontrolü doğrudan makine objesinden
+              const now = new Date();
+              let activeSchedule = false;
+              if (machine.isPlannedToWork && machine.scheduleStartDate && machine.scheduleEndDate) {
+                const start = new Date(machine.scheduleStartDate);
+                const end = new Date(machine.scheduleEndDate);
+                activeSchedule = now >= start && now <= end;
+              }
+
+              // VARDİYA SAATİ KONTROLÜ (API'den alınan shiftStart/shiftEnd kullanılacak)
+              let isInShift = false;
+              if (typeof shiftStart === 'number' && typeof shiftEnd === 'number') {
+                const hour = now.getHours();
+                if (shiftStart < shiftEnd) {
+                  isInShift = hour >= shiftStart && hour < shiftEnd;
+                } else {
+                  // Gece vardiyası (örn. 22:00-06:00)
+                  isInShift = hour >= shiftStart || hour < shiftEnd;
+                }
+              }
+
+              const today = new Date();
+              const start = new Date(machine.scheduleStartDate);
+              const end = new Date(machine.scheduleEndDate);
+              const todayDate = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+              const startDate = new Date(start.getFullYear(), start.getMonth(), start.getDate());
+              const endDate = new Date(end.getFullYear(), end.getMonth(), end.getDate() + 1); // Bitiş gününü de dahil et
+              const isTodayInRange = todayDate >= startDate && todayDate < endDate;
+              // Yeşil gösterim mantığı: plan aktif, bugüne dahil ve vardiya saatinde ise
+              const showGreen = (machine.isPlannedToWork && isTodayInRange && isInShift) || machine.isRunning;
+              const getMachineStatusIcon = (machine: Machine) => {
+              if (!machine.isRunning) return '⚫';
+              return showGreen ? '🟢' : '🔴';
+            };
+
+            const getMachineStatusText = (machine: Machine, showGreen: boolean) => {
+              if (!machine.isRunning) return 'PLC Bağlantısı Yok';
+              return showGreen ? 'Çalışıyor' : 'Durdu';
+            };
+              return(
                 <button 
                   key={machine.id}
-                  className={`machine-big-button ${!machine.isRunning ? 'disabled' : ''}`}
+                  className={`machine-big-button ${!showGreen ? 'disabled' : ''}`}
                   onClick={() => handleMachineSelect(machine.id)}
-                  disabled={!machine.isRunning}
+                  disabled={!showGreen}
                   style={{
-                    background: machine.isRunning 
+                    background: showGreen 
                       ? 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)'
                       : 'linear-gradient(135deg, #d32f2f 0%, #b71c1c 100%)',
-                    opacity: machine.isRunning ? 1 : 0.6
+                    opacity: showGreen ? 1 : 0.6
                   }}
                 >
                   <div className="machine-btn-icon">{getMachineStatusIcon(machine)}</div>
                   <div className="machine-btn-name">{machine.name}</div>
                   <div className="machine-btn-code">Kod: {machine.code}</div>
                   <div className="machine-btn-status" style={{
-                    background: machine.isRunning ? 'rgba(76, 175, 80, 0.3)' : 'rgba(255, 82, 82, 0.3)',
+                    background: showGreen ? 'rgba(76, 175, 80, 0.3)' : 'rgba(255, 82, 82, 0.3)',
                     fontSize: '1.3rem',
                     fontWeight: 'bold'
                   }}>
-                    {machine.isRunning ? '🟢 ÇALIŞIYOR' : '🔴 DURDU'}
+                    {showGreen ? '🟢 ÇALIŞIYOR' : '🔴 DURDU'}
                   </div>
                 </button>
-              ))}
+              );
+              
+
+             })}
             </div>
           </div>
         )}
+        
 
         {/* Adım 2.5: Üretim Emri Seçimi */}
         {step === 'order-selection' && currentEmployee && selectedMachineId && (
@@ -1531,7 +1619,14 @@ const WorkerInterface: React.FC = () => {
 
         {/* Adım 3: Aktif Mesai */}
         {step === 'session-active' && activeSession && currentEmployee && (
-          <div className="session-active">
+          <>
+            {(() => {
+              console.log('DEBUG - Aktif Session:', activeSession);
+              console.log('DEBUG - Machines:', machines);
+              
+              return null;
+            })()}
+            <div className="session-active">
             <div className="session-header">
               <h2>⚙️ Aktif Mesai</h2>
               <div className="session-info">
@@ -1576,7 +1671,8 @@ const WorkerInterface: React.FC = () => {
                 </div>
               </div>
             </div>
-          </div>
+            </div>
+          </>
         )}
 
         {/* Adım 4: Mesaiyi Durdur Seçeneği */}
@@ -1597,49 +1693,51 @@ const WorkerInterface: React.FC = () => {
         )}
 
         {/* Adım 5: Makine Durdurma Sebepleri - ÇOKLU POPUP */}
-        {openMachineEvents.length > 0 ? (
-          <div style={{
+        <div
+          style={{
+            display: openMachineEvents.length > 0 ? 'flex' : 'none',
             position: 'fixed',
             top: 0,
             left: 0,
             width: '100vw',
             height: '100vh',
             backgroundColor: 'rgba(0,0,0,0.85)',
-            zIndex: 9999,
-            display: 'flex',
+            zIndex: 10001,
             justifyContent: 'center',
             alignItems: 'center',
+          }}
+        >
+          <div style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            gap: '32px',
+            justifyContent: 'center',
+            alignItems: 'center',
+            maxWidth: '90vw',
+            width: 'auto',
           }}>
-            <div style={{
-              display: 'flex',
-              flexWrap: 'wrap',
-              gap: '32px',
-              justifyContent: 'center',
-              alignItems: 'center',
-              maxWidth: '90vw',
-              width: 'auto',
-            }}>
-              {openMachineEvents.map((pending) => (
-                <div key={pending.eventId} className="stop-reasons mandatory-popup" style={{
-                  backgroundColor: '#fff',
-                  padding: '40px',
-                  borderRadius: '15px',
-                  maxWidth: '500px',
-                  minWidth: '340px',
-                  width: '100%',
-                  boxShadow: '0 0 50px rgba(255, 0, 0, 0.5)',
-                  border: '3px solid #ff6b6b',
-                  margin: 0,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  alignItems: 'center',
-                }}>
-                  <h2 style={{ fontSize: '32px', marginBottom: '20px', color: '#ff6b6b' }}>
-                    ⚠️ ZORUNLU: Duruş Sebebi Seçin! (Event #{pending.eventId})
-                  </h2>
-                  {/* Makine çalışıyorsa KIRMIZI UYARI */}
-                  {machines.find(m => m.id === pending.machineId)?.isRunning && (
-                    <div style={{
+            {openMachineEvents.map((pending) => (
+              <div key={pending.eventId} className="stop-reasons mandatory-popup" style={{
+                backgroundColor: '#fff',
+                padding: '40px',
+                borderRadius: '15px',
+                maxWidth: '500px',
+                minWidth: '340px',
+                width: '100%',
+                boxShadow: '0 0 50px rgba(255, 0, 0, 0.5)',
+                border: '3px solid #ff6b6b',
+                margin: 0,
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+              }}>
+                <h2 style={{ fontSize: '32px', marginBottom: '20px', color: '#ff6b6b' }}>
+                  ⚠️ ZORUNLU: Duruş Sebebi Seçin! (Event #{pending.eventId})
+                </h2>
+                {/* Makine çalışıyorsa KIRMIZI UYARI */}
+                {machines.find(m => m.id === pending.machineId)?.isRunning && (
+                  <div
+                    style={{
                       backgroundColor: '#ff6b6b',
                       color: 'white',
                       padding: '15px',
@@ -1648,33 +1746,33 @@ const WorkerInterface: React.FC = () => {
                       fontWeight: 'bold',
                       fontSize: '18px',
                       animation: 'pulse 1s infinite'
-                    }}>
-                      🚨 MAKİNE HALA ÇALIŞIYOR! 🚨<br/>
-                      Lütfen duruş sebebini seçin!
-                    </div>
-                  )}
-                  <p style={{ fontSize: '20px', marginBottom: '10px' }}>
-                    Makine: <strong>{machines.find(m => m.id === pending.machineId)?.name}</strong>
-                  </p>
-                  <p style={{ color: '#666', marginBottom: '30px' }}>
-                    Sistem kilitli - Duruş sebebi seçmeden devam edemezsiniz!
-                  </p>
-                  <div className="reason-buttons" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '15px' }}>
-                    <button className="reason-btn" onClick={() => handleStopReason('Makine Arızası', pending)} style={{ fontSize: '18px', padding: '20px' }}>
-                      🔧 Makine Arızası
-                    </button>
-                    <button className="reason-btn" onClick={() => handleStopReason('İplik Değişimi', pending)} style={{ fontSize: '18px', padding: '20px' }}>
-                      🧵 İplik Değişimi
-                    </button>
+                    }}
+                  >
+                    🚨 MAKİNE HALA ÇALIŞIYOR! 🚨<br/>
+                    Lütfen duruş sebebini seçin!
                   </div>
-                  <p style={{ marginTop: '20px', fontSize: '14px', color: '#999', textAlign: 'center' }}>
-                    ⚠️ Bu popup sayfa yenilense bile kapanmaz
-                  </p>
+                )}
+                <p style={{ fontSize: '20px', marginBottom: '10px' }}>
+                  Makine: <strong>{machines.find(m => m.id === pending.machineId)?.name}</strong>
+                </p>
+                <p style={{ color: '#666', marginBottom: '30px' }}>
+                  Sistem kilitli - Duruş sebebi seçmeden devam edemezsiniz!
+                </p>
+                <div className="reason-buttons" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '15px' }}>
+                  <button className="reason-btn" onClick={() => handleStopReason('Makine Arızası', pending)} style={{ fontSize: '18px', padding: '20px' }}>
+                    🔧 Makine Arızası
+                  </button>
+                  <button className="reason-btn" onClick={() => handleStopReason('İplik Değişimi', pending)} style={{ fontSize: '18px', padding: '20px' }}>
+                    🧵 İplik Değişimi
+                  </button>
                 </div>
-              ))}
-            </div>
+                <p style={{ marginTop: '20px', fontSize: '14px', color: '#999', textAlign: 'center' }}>
+                  ⚠️ Bu popup sayfa yenilense bile kapanmaz
+                </p>
+              </div>
+            ))}
           </div>
-        ) : null}
+        </div>
 
         {/* Adım 5b: Makine Yeniden Başladı - Arıza Bitişi */}
         {step === 'machine-restarted' && (

@@ -58,7 +58,32 @@ namespace ProductivityAPI.Controllers
                 return BadRequest();
             }
 
-            _context.Entry(machine).State = EntityState.Modified;
+            var existing = await _context.Machines.AsNoTracking().FirstOrDefaultAsync(m => m.Id == id);
+            if (existing == null)
+                return NotFound();
+
+            // Sadece dolu gelen alanları güncelle
+            existing.Name = machine.Name;
+            existing.Code = machine.Code;
+            existing.IsActive = machine.IsActive;
+            existing.Description = machine.Description;
+            existing.isPlannedToWork = machine.isPlannedToWork;
+            existing.Model = machine.Model;
+            existing.PLCData = machine.PLCData;
+            existing.PLCSlot = machine.PLCSlot;
+            existing.PLCFaultBitAddress = machine.PLCFaultBitAddress;
+            existing.PLCIpAddress = machine.PLCIpAddress;
+            existing.PLCMachineNameAddress = machine.PLCMachineNameAddress;
+            existing.PLCRack = machine.PLCRack;
+            existing.PLCSpeedWordAddress = machine.PLCSpeedWordAddress;
+            existing.scheduleEndDate = machine.scheduleEndDate;
+            existing.scheduleStartDate = machine.scheduleStartDate;
+            // PLCFaultBitAddress sadece doluysa güncellenir
+            if (!string.IsNullOrEmpty(machine.PLCFaultBitAddress))
+                existing.PLCFaultBitAddress = machine.PLCFaultBitAddress;
+            // Diğer alanlar da aynı şekilde eklenebilir
+
+            _context.Entry(existing).State = EntityState.Modified;
 
             try
             {

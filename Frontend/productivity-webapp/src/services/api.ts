@@ -102,11 +102,13 @@ export interface UpdateShiftRequest {
   description?: string;
 }
 
+
 export interface CreateEmployeeRequest {
   name: string;
   cardNumber: string;
   department: string;
   position: string;
+  password?: string;
 }
 
 export interface UpdateEmployeeRequest {
@@ -114,6 +116,7 @@ export interface UpdateEmployeeRequest {
   cardNumber: string;
   department: string;
   position: string;
+  password?: string;
 }
 
 export interface CreateMachineRequest {
@@ -123,6 +126,9 @@ export interface CreateMachineRequest {
   plcIpAddress: string;
   plcRack: number;
   plcSlot: number;
+  scheduleStartDate?: string;
+  scheduleEndDate?: string;
+  isPlannedToWork?: boolean;
 }
 
 export interface UpdateMachineRequest {
@@ -132,6 +138,9 @@ export interface UpdateMachineRequest {
   plcIpAddress: string;
   plcRack: number;
   plcSlot: number;
+  scheduleStartDate?: string;
+  scheduleEndDate?: string;
+  isPlannedToWork?: boolean;
 }
 
 export interface StartSessionRequest {

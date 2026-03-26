@@ -45,10 +45,18 @@ namespace ProductivityAPI.Controllers
         [HttpPost]
         public async Task<ActionResult<Shift>> PostShift(CreateShiftRequest request)
         {
-            // Saat kontrolü - başlangıç saati bitiş saatinden önce olmalı
-            if (request.StartTime >= request.EndTime)
+            // Tarih kontrolü - başlangıç tarihi bitiş tarihinden önce olmalı
+            if (request.StartDate > request.EndDate)
             {
-                return BadRequest("Başlangıç saati bitiş saatinden önce olmalıdır.");
+                return BadRequest("Başlangıç tarihi bitiş tarihinden önce olmalıdır.");
+            }
+            // Eğer başlangıç ve bitiş tarihi aynıysa saat kontrolü uygula, farklıysa gece vardiyasına izin ver
+            if (request.StartDate == request.EndDate)
+            {
+                if (request.StartTime >= request.EndTime)
+                {
+                    return BadRequest("Başlangıç saati bitiş saatinden önce olmalıdır.");
+                }
             }
 
             var shift = new Shift
@@ -57,6 +65,8 @@ namespace ProductivityAPI.Controllers
                 StartTime = request.StartTime,
                 EndTime = request.EndTime,
                 Description = request.Description,
+                StartDate = request.StartDate,
+                EndDate = request.EndDate,
                 IsActive = true
             };
 
@@ -76,12 +86,20 @@ namespace ProductivityAPI.Controllers
                 return NotFound();
             }
 
-            // Saat kontrolü (her iki alan da gönderildiyse)
-            if (request.StartTime.HasValue && request.EndTime.HasValue)
+            // Tarih kontrolü (her iki alan da gönderildiyse)
+            if (request.StartDate.HasValue && request.EndDate.HasValue)
             {
-                if (request.StartTime.Value >= request.EndTime.Value)
+                if (request.StartDate.Value > request.EndDate.Value)
                 {
-                    return BadRequest("Başlangıç saati bitiş saatinden önce olmalıdır.");
+                    return BadRequest("Başlangıç tarihi bitiş tarihinden önce olmalıdır.");
+                }
+                // Sadece aynı gün için saat kontrolü uygula
+                if (request.StartDate.Value == request.EndDate.Value && request.StartTime.HasValue && request.EndTime.HasValue)
+                {
+                    if (request.StartTime.Value >= request.EndTime.Value)
+                    {
+                        return BadRequest("Başlangıç saati bitiş saatinden önce olmalıdır.");
+                    }
                 }
             }
 
@@ -101,6 +119,14 @@ namespace ProductivityAPI.Controllers
             if (request.Description != null)
             {
                 shift.Description = request.Description;
+            }
+            if (request.StartDate.HasValue)
+            {
+                shift.StartDate = request.StartDate.Value;
+            }
+            if (request.EndDate.HasValue)
+            {
+                shift.EndDate = request.EndDate.Value;
             }
 
             // Aktiflik değişikliği: true yapılırsa diğerlerini pasif yap
@@ -170,6 +196,8 @@ namespace ProductivityAPI.Controllers
         public TimeOnly StartTime { get; set; }
         public TimeOnly EndTime { get; set; }
         public string? Description { get; set; }
+        public DateTime StartDate { get; set; } // Vardiya başlangıç tarihi
+        public DateTime EndDate { get; set; }   // Vardiya bitiş tarihi
         public bool IsActive { get; set; } = true;
     }
 
@@ -179,6 +207,8 @@ namespace ProductivityAPI.Controllers
         public TimeOnly? StartTime { get; set; }
         public TimeOnly? EndTime { get; set; }
         public string? Description { get; set; }
+        public DateTime? StartDate { get; set; }
+        public DateTime? EndDate { get; set; }
         public bool? IsActive { get; set; }
     }
 }

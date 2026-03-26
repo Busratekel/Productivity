@@ -58,9 +58,9 @@ namespace ProductivityAPI.Controllers
         [HttpPost]
         public async Task<ActionResult<Employee>> PostEmployee(Employee employee)
         {
+            // Şifre doğrudan kaydedilecek (hashleme yok)
             _context.Employees.Add(employee);
             await _context.SaveChangesAsync();
-
             return CreatedAtAction("GetEmployee", new { id = employee.Id }, employee);
         }
 
@@ -73,24 +73,18 @@ namespace ProductivityAPI.Controllers
                 return BadRequest();
             }
 
-            _context.Entry(employee).State = EntityState.Modified;
+            var existing = await _context.Employees.FindAsync(id);
+            if (existing == null)
+                return NotFound();
 
-            try
-            {
-                await _context.SaveChangesAsync();
-            }
-            catch (DbUpdateConcurrencyException)
-            {
-                if (!EmployeeExists(id))
-                {
-                    return NotFound();
-                }
-                else
-                {
-                    throw;
-                }
-            }
+            // Sadece güncellenebilir alanları ata
+            existing.Name = employee.Name;
+            existing.CardNumber = employee.CardNumber;
+            existing.Department = employee.Department;
+            existing.Position = employee.Position;
+            existing.Password = employee.Password;
 
+            await _context.SaveChangesAsync();
             return NoContent();
         }
 
@@ -112,7 +106,7 @@ namespace ProductivityAPI.Controllers
 
         private bool EmployeeExists(int id)
         {
-            return _context.Employees.Any(e => e.Id == id);
+            return _context.Employees.Any(e => e.Id == id && e.IsActive);
         }
     }
 }

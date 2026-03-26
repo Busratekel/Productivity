@@ -55,7 +55,7 @@ namespace ProductivityAPI.Controllers
                     return BadRequest("Bu tipte zaten açık bir olay var");
                 }
 
-                // ÖNEMLİ: WorkSession'ı kapat (makine mantığı gibi)
+                // ÖNEMLİ: WorkSession'ı kapat (her durumda, statü ne olursa olsun)
                 // Çalışan molaya çıktı → çalışma durdu
                 var now = DateTime.Now;
                 activeSession.EndTime = now;
@@ -63,13 +63,14 @@ namespace ProductivityAPI.Controllers
                 activeSession.EndReason = request.Reason;
                 activeSession.IsActive = false;
                 _context.WorkSessions.Update(activeSession);
+                
 
                 var workerEvent = new WorkerEvent
                 {
                     EmployeeId = request.EmployeeId,
                     WorkSessionId = activeSession.Id, // WorkSessionId ekle
                     EventType = request.EventType,
-                    StartTime = now,
+                    StartTime = DateTime.Now,
                     Description = request.Description,
                     Reason = request.Reason // Reason ekle
                 };
@@ -123,30 +124,7 @@ namespace ProductivityAPI.Controllers
 
                 _context.WorkerEvents.Update(workerEvent);
 
-                // ÖNEMLİ: Yeni WorkSession aç (makine mantığı gibi)
-                // Çalışan moladan döndü → yeni çalışma başladı
-                // Eski WorkSession'dan bilgileri al
-                var oldSession = await _context.WorkSessions
-                    .FirstOrDefaultAsync(ws => ws.Id == workerEvent.WorkSessionId);
-
-                if (oldSession != null)
-                {
-                    var newSession = new WorkSession
-                    {
-                        EmployeeId = workerEvent.EmployeeId,
-                        MachineId = oldSession.MachineId,
-                        TailoringStationId = oldSession.TailoringStationId,
-                        PackagingStationId = oldSession.PackagingStationId,
-                        WorkType = oldSession.WorkType,
-                        ProductName = oldSession.ProductName,
-                        PackagingType = oldSession.PackagingType,
-                        ProductionOrderId = oldSession.ProductionOrderId,
-                        StartTime = now,
-                        IsActive = true
-                    };
-
-                    _context.WorkSessions.Add(newSession);
-                }
+                // ARTIK: Moladan dönen çalışana otomatik yeni WorkSession açılmıyor. Kullanıcı makine seçmeli.
 
                 await _context.SaveChangesAsync();
 

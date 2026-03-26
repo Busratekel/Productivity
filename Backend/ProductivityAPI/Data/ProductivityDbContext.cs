@@ -43,6 +43,7 @@ namespace ProductivityAPI.Data
                 entity.HasIndex(e => e.CardNumber).IsUnique();
                 entity.Property(e => e.Name).IsRequired().HasMaxLength(100);
                 entity.Property(e => e.CardNumber).IsRequired().HasMaxLength(50);
+                entity.Property(e => e.Password).HasMaxLength(200);
             });
 
             // Machine configuration

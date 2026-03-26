@@ -18,11 +18,17 @@ namespace ProductivityAPI.Models
         
         [MaxLength(200)]
         public string? Description { get; set; }
-        
+
+        // Vardiya tarih aralığı (zorunlu)
+        [Required]
+        public DateTime StartDate { get; set; } // Vardiya başlangıç tarihi (tarih+saat değil, sadece tarih)
+        [Required]
+        public DateTime EndDate { get; set; }   // Vardiya bitiş tarihi (dahil)
+
         public bool IsActive { get; set; } = true;
-        
+
         public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
-        
+
         // Navigation property
         public virtual ICollection<ShiftBreak> ShiftBreaks { get; set; } = new List<ShiftBreak>();
     }

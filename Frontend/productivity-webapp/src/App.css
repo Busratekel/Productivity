@@ -1,3 +1,33 @@
+/* Makine başlatılmadı uyarısı için yanıp sönme animasyonu */
+.machine-warning {
+  transition: background 0.3s, box-shadow 0.3s;
+}
+.machine-warning-blink {
+  background: #fffbe6 !important;
+  box-shadow: 0 0 24px 4px #ffb30055 !important;
+  animation: machine-warning-blink 0.7s alternate infinite;
+}
+@keyframes machine-warning-blink {
+  0% { box-shadow: 0 0 24px 4px #ffb30055, 0 0 0 0 #ffb30022; background: #fffbe6; }
+  100% { box-shadow: 0 0 48px 12px #ffb30099, 0 0 0 12px #ffb30022; background: #fffbe6; }
+}
+/* MachineStatusGauge kartı için animasyonlu border */
+.machine-gauge-card {
+  background: #fff;
+  border: 1.5px solid #bdbdbd;
+  border-radius: 18px;
+  box-shadow: 0 2px 12px #0001;
+  transition: border 0.2s, box-shadow 0.2s;
+}
+.machine-gauge-blink {
+  border: 2.5px solid #ffb300 !important;
+  box-shadow: 0 0 24px 4px #ffb30055 !important;
+  animation: machine-blink 0.7s alternate infinite;
+}
+@keyframes machine-blink {
+  0% { box-shadow: 0 0 24px 4px #ffb30055, 0 0 0 0 #ffb30022; border-color: #ffb300; }
+  100% { box-shadow: 0 0 48px 12px #ffb30099, 0 0 0 12px #ffb30022; border-color: #ffb300; }
+}
 /* Toggle Switch (compact) */
 .toggle-switch {
   position: relative;

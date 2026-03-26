@@ -1,4 +1,6 @@
+
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json.Serialization;
 
 namespace ProductivityAPI.Models
 {
@@ -46,11 +48,22 @@ namespace ProductivityAPI.Models
         public bool IsActive { get; set; } = true;
         
         public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+
+        [JsonPropertyName("scheduleStartDate")]
+        public DateTime? scheduleStartDate { get; set; }
+        [JsonPropertyName("scheduleEndDate")]
+        public DateTime? scheduleEndDate { get; set; }
+        [JsonPropertyName("isPlannedToWork")]
+        public bool isPlannedToWork { get; set; } = true;
         
         // Navigation properties
+        [JsonIgnore]
         public virtual ICollection<WorkSession> WorkSessions { get; set; } = new List<WorkSession>();
+        [JsonIgnore]
         public virtual ICollection<MachineSession> MachineSessions { get; set; } = new List<MachineSession>();
+        [JsonIgnore]
         public virtual ICollection<MachineEvent> MachineEvents { get; set; } = new List<MachineEvent>();
+        [JsonIgnore]
         public virtual ICollection<PLCData> PLCData { get; set; } = new List<PLCData>();
     }
 }

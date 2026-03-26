@@ -69,31 +69,18 @@ namespace ProductivityAPI.Controllers
 
         // GET: api/dashboard/shift-status
         [HttpGet("shift-status")]
-        public async Task<ActionResult<List<ShiftStatusDto>>> GetShiftStatus()
+        public async Task<ActionResult<object>> GetShiftStatus()
         {
-            var today = DateTime.Today;
             var now = DateTime.Now;
-
-            // ShiftAssignments kaldırıldı - Sadece aktif vardiyayı göster
             var activeShift = await _context.Shifts.FirstOrDefaultAsync(s => s.IsActive);
-            
-            var shiftGroups = activeShift != null 
-                ? new List<ShiftStatusDto> 
-                {
-                    new ShiftStatusDto
-                    {
-                        ShiftId = activeShift.Id,
-                        ShiftName = activeShift.Name,
-                        StartTime = activeShift.StartTime,
-                        EndTime = activeShift.EndTime,
-                        AssignedEmployeeCount = 0, // Artık atama yok
-                        IsCurrentlyActive = IsShiftCurrentlyActive(activeShift.StartTime, activeShift.EndTime, now),
-                        Employees = new List<EmployeeDto>() // Artık atama yok
-                    }
-                }
-                : new List<ShiftStatusDto>();
-
-            return shiftGroups;
+            if (activeShift == null)
+            {
+                return Ok(new { shiftStart = (int?)null, shiftEnd = (int?)null });
+            }
+            return Ok(new {
+                shiftStart = activeShift.StartTime.Hour,
+                shiftEnd = activeShift.EndTime.Hour
+            });
         }
 
         // GET: api/dashboard/machine-status
@@ -106,32 +93,61 @@ namespace ProductivityAPI.Controllers
 
             var machineStatusList = new List<MachineStatusDto>();
 
+            // Aktif vardiya bilgisini çek
+            var now = DateTime.Now;
+            var activeShift = await _context.Shifts.FirstOrDefaultAsync(s => s.IsActive);
+            TimeOnly? shiftStart = null;
+            TimeOnly? shiftEnd = null;
+            bool shiftActive = false;
+            if (activeShift != null)
+            {
+                shiftStart = activeShift.StartTime;
+                shiftEnd = activeShift.EndTime;
+                shiftActive = IsShiftCurrentlyActive(shiftStart.Value, shiftEnd.Value, now);
+            }
+
             foreach (var machine in machines)
             {
-                // Aktif çalışan sayısı
+                var today = DateTime.Today;
+                // MachineSchedule kaldırıldı, isPlannedToWork doğrudan machine üzerinden alınmalı
+                bool isPlannedToWork = machine.isPlannedToWork;
+
+                // Vardiya aktifse ve makine o gün çalışacaksa, makineyi yeşil (IsRunning=true) göster
+                bool isRunning = false;
+                if (shiftActive && shiftStart.HasValue && shiftEnd.HasValue && isPlannedToWork)
+                {
+                    isRunning = true;
+                }
+                else
+                {
+                    // PLC sinyali varsa veya makine o gün çalışmayacaksa, normal mantık
+                    var lastPLCData = await _context.PLCData
+                        .Where(pd => pd.MachineId == machine.Id)
+                        .OrderByDescending(pd => pd.Timestamp)
+                        .FirstOrDefaultAsync();
+                    isRunning = lastPLCData?.IsRunning ?? false;
+                }
+                if (!isPlannedToWork)
+                    isRunning = false;
+
                 var activeWorkerCount = await _context.WorkSessions
                     .Where(ws => ws.MachineId == machine.Id && ws.IsActive && ws.EndTime == null)
                     .CountAsync();
-
-                // Aktif makine olayı var mı
                 var activeEvent = await _context.MachineEvents
                     .FirstOrDefaultAsync(me => me.MachineId == machine.Id && me.EndTime == null);
-
-                // Son PLC verisi
-                var lastPLCData = await _context.PLCData
+                var lastPLCData2 = await _context.PLCData
                     .Where(pd => pd.MachineId == machine.Id)
                     .OrderByDescending(pd => pd.Timestamp)
                     .FirstOrDefaultAsync();
-
                 machineStatusList.Add(new MachineStatusDto
                 {
                     MachineId = machine.Id,
                     MachineName = machine.Name,
                     ActiveWorkerCount = activeWorkerCount,
-                    IsRunning = lastPLCData?.IsRunning ?? false,
+                    IsRunning = isRunning,
                     HasActiveEvent = activeEvent != null,
                     ActiveEventType = activeEvent?.EventType.ToString(),
-                    LastUpdate = lastPLCData?.Timestamp
+                    LastUpdate = lastPLCData2?.Timestamp
                 });
             }
 
@@ -153,44 +169,44 @@ namespace ProductivityAPI.Controllers
                 return currentTime >= startTime || currentTime <= endTime;
             }
         }
-    }
 
-    public class DashboardOverviewDto
-    {
-        public int ActiveWorkers { get; set; }
-        public int ActiveMachines { get; set; }
-        public double TotalWorkHoursToday { get; set; }
-        public int ActiveMachineEvents { get; set; }
-        public int ActiveWorkerEvents { get; set; }
-        public DateTime CurrentTime { get; set; }
-    }
+        public class DashboardOverviewDto
+        {
+            public int ActiveWorkers { get; set; }
+            public int ActiveMachines { get; set; }
+            public double TotalWorkHoursToday { get; set; }
+            public int ActiveMachineEvents { get; set; }
+            public int ActiveWorkerEvents { get; set; }
+            public DateTime CurrentTime { get; set; }
+        }
 
-    public class ShiftStatusDto
-    {
-        public int ShiftId { get; set; }
-        public string ShiftName { get; set; } = string.Empty;
-        public TimeOnly StartTime { get; set; }
-        public TimeOnly EndTime { get; set; }
-        public int AssignedEmployeeCount { get; set; }
-        public bool IsCurrentlyActive { get; set; }
-        public List<EmployeeDto> Employees { get; set; } = new List<EmployeeDto>();
-    }
+        public class ShiftStatusDto
+        {
+            public int ShiftId { get; set; }
+            public string ShiftName { get; set; } = string.Empty;
+            public TimeOnly StartTime { get; set; }
+            public TimeOnly EndTime { get; set; }
+            public int AssignedEmployeeCount { get; set; }
+            public bool IsCurrentlyActive { get; set; }
+            public List<EmployeeDto> Employees { get; set; } = new List<EmployeeDto>();
+        }
 
-    public class MachineStatusDto
-    {
-        public int MachineId { get; set; }
-        public string MachineName { get; set; } = string.Empty;
-        public int ActiveWorkerCount { get; set; }
-        public bool IsRunning { get; set; }
-        public bool HasActiveEvent { get; set; }
-        public string? ActiveEventType { get; set; }
-        public DateTime? LastUpdate { get; set; }
-    }
+        public class MachineStatusDto
+        {
+            public int MachineId { get; set; }
+            public string MachineName { get; set; } = string.Empty;
+            public int ActiveWorkerCount { get; set; }
+            public bool IsRunning { get; set; }
+            public bool HasActiveEvent { get; set; }
+            public string? ActiveEventType { get; set; }
+            public DateTime? LastUpdate { get; set; }
+        }
 
-    public class EmployeeDto
+        public class EmployeeDto
     {
         public int Id { get; set; }
         public string Name { get; set; } = string.Empty;
         public string CardNumber { get; set; } = string.Empty;
+    }
     }
 }

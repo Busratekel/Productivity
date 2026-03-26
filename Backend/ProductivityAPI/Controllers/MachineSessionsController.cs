@@ -109,8 +109,18 @@ namespace ProductivityAPI.Controllers
             }
 
             machineSession.ProductionCount = request.ProductionCount;
-            
             _context.MachineSessions.Update(machineSession);
+
+            // PLC sinyali geldiğinde WorkSession.Status'u Aktif yap
+            var sessions = await _context.WorkSessions
+                .Where(ws => ws.MachineId == request.MachineId && ws.Status == WorkSessionStatus.MakineBaşlatılmadı && ws.EndTime == null)
+                .ToListAsync();
+            foreach (var ws in sessions)
+            {
+                ws.Status = WorkSessionStatus.Aktif;
+                _context.WorkSessions.Update(ws);
+            }
+
             await _context.SaveChangesAsync();
 
             return NoContent();

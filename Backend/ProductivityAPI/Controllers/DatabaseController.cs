@@ -26,7 +26,7 @@ namespace ProductivityAPI.Controllers
                 await _context.Database.ExecuteSqlRawAsync("DELETE FROM WorkerEvents");
                 await _context.Database.ExecuteSqlRawAsync("DELETE FROM WorkSessions");
                 await _context.Database.ExecuteSqlRawAsync("DELETE FROM MachineEvents");
-                // ShiftAssignments tablosu kaldırıldı
+                // ShiftAssignments tablosu kaldırıldı.
                 await _context.Database.ExecuteSqlRawAsync("DELETE FROM PLCData");
                 await _context.Database.ExecuteSqlRawAsync("DELETE FROM EfficiencyReports");
                 await _context.Database.ExecuteSqlRawAsync("DELETE FROM ProductionOrders");

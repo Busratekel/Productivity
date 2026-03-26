@@ -6,6 +6,14 @@ namespace ProductivityAPI.Models
     /// Makine çalışma seansları - Sadece start/stop kayıtları
     /// MachineEvents ise duruş sebeplerini tutar (mola, arıza, vs.)
     /// </summary>
+    /// 
+    public enum MachineSessionStatus
+    {
+        MakineBaşlatılmadı = 0,
+        Aktif = 1,
+        MesaiBitti = 2,
+        PlanBitti = 3,
+    }
     public class MachineSession
     {
         public int Id { get; set; }
@@ -25,6 +33,7 @@ namespace ProductivityAPI.Models
         
         public int? ProductionOrderId { get; set; } // Hangi emir için çalıştı
         
+        public MachineSessionStatus Status { get; set; }
         public bool IsActive { get; set; } = true;
         
         public DateTime CreatedAt { get; set; } = DateTime.Now;

@@ -1,7 +1,16 @@
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json.Serialization;
 
 namespace ProductivityAPI.Models
 {
+    public enum WorkSessionStatus
+    {
+        MakineBaşlatılmadı = 0,
+        Aktif = 1,
+        MesaiBitti = 2,
+        PlanBitti = 3,
+    }
+
     public class WorkSession
     {
         public int Id { get; set; }
@@ -37,17 +46,25 @@ namespace ProductivityAPI.Models
         public string? EndReason { get; set; }           // "Mesai sonu", "Makine değişimi", "Manuel çıkış"
         
         public bool IsActive { get; set; } = true;
+
+        public WorkSessionStatus Status { get; set; } = WorkSessionStatus.Aktif;
         
         public int? ProductionCount { get; set; }        // Bu session'da yapılan iş adedi
         
         public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
         
         // Navigation properties
+        [JsonIgnore]
         public virtual Employee Employee { get; set; } = null!;
+        [JsonIgnore]
         public virtual Machine? Machine { get; set; }
+        [JsonIgnore]
         public virtual TailoringStation? TailoringStation { get; set; }
+        [JsonIgnore]
         public virtual PackagingStation? PackagingStation { get; set; }
+        [JsonIgnore]
         public virtual ProductionOrder? ProductionOrder { get; set; }
+        [JsonIgnore]
         public virtual ICollection<WorkerEvent> WorkerEvents { get; set; } = new List<WorkerEvent>();
     }
 }

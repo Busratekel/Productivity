@@ -140,16 +140,6 @@ namespace ProductivityAPI.Services
         {
             try
             {
-                if (_mockEnabled)
-                {
-                    // Mock modda: sabit durum döndür (test için)
-                    if (!_machineRunningState.ContainsKey(machineId)) 
-                    {
-                        _machineRunningState[machineId] = true; // Varsayılan: çalışıyor
-                    }
-                    return _machineRunningState[machineId];
-                }
-
                 var m = await _db.Machines.FindAsync(machineId);
                 if (m == null || string.IsNullOrWhiteSpace(m.PLCIpAddress)) return false;
                 var rack = (short)(m.PLCRack ?? 0);
@@ -173,80 +163,6 @@ namespace ProductivityAPI.Services
         {
             try
             {
-                if (_mockEnabled)
-                {
-                    // Mock modda: sabit durum döndür (test için)
-                    if (!_machineRunningState.ContainsKey(machineId)) 
-                    {
-                        _machineRunningState[machineId] = true; // Varsayılan: çalışıyor
-                    }
-                    if (!_machineSpeedState.ContainsKey(machineId)) _machineSpeedState[machineId] = 1200;
-                    if (!_machineProductionState.ContainsKey(machineId)) _machineProductionState[machineId] = 0;
-
-                    // Basit simülasyon: çalışıyorsa hız +- küçük sapma, üretim artar
-                    var running = _machineRunningState[machineId];
-                    if (running)
-                    {
-                        _machineSpeedState[machineId] = Math.Max(0, _machineSpeedState[machineId] + Random.Shared.Next(-20, 21));
-                        _machineProductionState[machineId] += Random.Shared.Next(0, 3);
-                    }
-
-                    // Mock modda da durum değişikliği algılaması - MachineEvent kaydetme
-                    if (_lastMachineState.ContainsKey(machineId))
-                    {
-                        var lastState = _lastMachineState[machineId];
-                        if (lastState != running)
-                        {
-                            // Durum değişti - MachineEvent kaydet
-                            await HandleMachineEventAsync(machineId, running);
-                            _lastMachineState[machineId] = running;
-                        }
-                    }
-                    else
-                    {
-                        // İlk kez kontrol ediliyor - durumu kaydet ve START ise MachineEvent oluştur
-                        _lastMachineState[machineId] = running;
-                        if (running)
-                        {
-                            // İlk kez START sinyali geldi - MachineEvent oluştur
-                            await HandleMachineEventAsync(machineId, running);
-                        }
-                    }
-
-                    // Mock modda da makine durduğunda aktif WorkSession'ları otomatik kapat
-                    if (!running)
-                    {
-                        var activeSessions = await _db.WorkSessions
-                            .Where(ws => ws.MachineId == machineId && ws.IsActive && ws.EndTime == null)
-                            .ToListAsync();
-                        
-                        foreach (var session in activeSessions)
-                        {
-                            session.EndTime = DateTime.Now;
-                            session.IsActive = false;
-                            session.EndReason = "Makine durdu";
-                            _db.WorkSessions.Update(session);
-                        }
-                        
-                        if (activeSessions.Any())
-                        {
-                            await _db.SaveChangesAsync();
-                            _logger.LogInformation($"Mock modda makine {machineId} durduğunda {activeSessions.Count} aktif WorkSession kapatıldı");
-                        }
-                    }
-
-                    return new MachineStatus
-                    {
-                        MachineId = machineId,
-                        IsRunning = running,
-                        IsConnected = true,
-                        Speed = _machineSpeedState[machineId],
-                        ProductionCount = _machineProductionState[machineId],
-                        Fault = false,
-                        LastUpdated = DateTime.Now
-                    };
-                }
-
                 var m = await _db.Machines.FindAsync(machineId);
                 if (m == null)
                 {
@@ -305,7 +221,7 @@ namespace ProductivityAPI.Services
                 if (!run)
                 {
                     var activeSessions = await _db.WorkSessions
-                        .Where(ws => ws.MachineId == machineId && ws.IsActive && ws.EndTime == null)
+                        .Where(ws => ws.MachineId == machineId && ws.IsActive && ws.EndTime == null && ws.Status != WorkSessionStatus.MakineBaşlatılmadı)
                         .ToListAsync();
                     
                     foreach (var session in activeSessions)
@@ -390,18 +306,6 @@ namespace ProductivityAPI.Services
                 return false;
             }
             
-            // Mock modda simülasyon için kullanılabilir
-            if (_mockEnabled)
-            {
-                _machineRunningState[machineId] = true;
-                _logger.LogInformation($"✅ Makine {machineId} START (Mock)");
-                
-                // Machine Event kaydetme mantığı
-                await HandleMachineEventAsync(machineId, true);
-                
-                return true;
-            }
-            
             // GERÇEK PLC KONTROLÜ: PLC'ye START sinyali gönder
             try
             {
@@ -439,18 +343,6 @@ namespace ProductivityAPI.Services
 
         public async Task<bool> StopMachineAsync(int machineId)
         {
-            // Mock modda simülasyon
-            if (_mockEnabled)
-            {
-                // Mock modda makine durumunu değiştir
-                _machineRunningState[machineId] = false;
-                _logger.LogInformation($"🛑 Makine {machineId} STOP (Mock)");
-                
-                // Machine Event kaydetme mantığı - açık event'i kapat
-                await HandleMachineEventAsync(machineId, false);
-                
-                return true;
-            }
             
             // GERÇEK PLC KONTROLÜ: PLC'ye STOP sinyali gönder
             try
@@ -583,164 +475,181 @@ namespace ProductivityAPI.Services
         {
             try
             {
-                // Açık MachineSession kontrol et
-                var openSession = await _db.MachineSessions
-                    .Where(ms => ms.MachineId == machineId && ms.EndTime == null)
-                    .FirstOrDefaultAsync();
-
-                if (isRunning)
+                using (var transaction = await _db.Database.BeginTransactionAsync())
                 {
-                    var now = DateTime.Now;
-                    
-                    // 1. Açık MachineEvent varsa kontrol et
-                    var openEvent = await _db.MachineEvents
-                        .Where(e => e.MachineId == machineId && e.EndTime == null)
+                    // Açık MachineSession kontrol et
+                    var openSession = await _db.MachineSessions
+                        .Where(ms => ms.MachineId == machineId && ms.EndTime == null)
                         .FirstOrDefaultAsync();
-                    
-                    if (openEvent != null)
+
+                    if (isRunning)
                     {
-                        var elapsedSeconds = (now - openEvent.StartTime).TotalSeconds;
-                        
-                        // EĞER >60 saniye geçti VE Reason hala null → Makineyi DURDUR (sebep seçilmeli!)
-                        if (elapsedSeconds >= 60 && string.IsNullOrEmpty(openEvent.Reason))
+                        var now = DateTime.Now;
+
+                        // 1. Açık MachineEvent varsa kontrol et
+                        var openEvent = await _db.MachineEvents
+                            .Where(e => e.MachineId == machineId && e.EndTime == null)
+                            .FirstOrDefaultAsync();
+
+                        if (openEvent != null)
                         {
-                            _logger.LogWarning($"❌ Makine {machineId} başlatılamaz! >1dk geçti ama duruş sebebi seçilmedi. Makineyi durduruyorum...");
+                            var elapsedSeconds = (now - openEvent.StartTime).TotalSeconds;
+
+                            // EĞER >60 saniye geçti VE Reason hala null → Makineyi DURDUR (sebep seçilmeli!)
+                            if (elapsedSeconds >= 60 && string.IsNullOrEmpty(openEvent.Reason))
+                            {
+                                _logger.LogWarning($"❌ Makine {machineId} başlatılamaz! >1dk geçti ama duruş sebebi seçilmedi. Makineyi durduruyorum...");
+                                try
+                                {
+                                    var machine = await _db.Machines.FirstOrDefaultAsync(m => m.Id == machineId);
+                                    if (machine != null && !string.IsNullOrEmpty(machine.PLCIpAddress) && !string.IsNullOrEmpty(machine.PLCFaultBitAddress))
+                                    {
+                                        var plc = new Plc(
+                                            CpuType.S7300,
+                                            machine.PLCIpAddress,
+                                            (short)(machine.PLCRack ?? 0),
+                                            (short)(machine.PLCSlot ?? 2)
+                                        );
+                                        plc.Open();
+                                        plc.Write(machine.PLCFaultBitAddress, true); // Kilit: 1
+                                        plc.Close();
+                                        _logger.LogInformation($"🔒 PLC kilit bayrağı SET edildi - Makine {machineId} (Sebep seçilmedi)");
+                                    }
+                                    else
+                                    {
+                                        _logger.LogWarning($"Makine {machineId} için PLC adres bilgileri eksik, kilit gönderilemedi.");
+                                    }
+                                }
+                                catch (Exception ex)
+                                {
+                                    _logger.LogError(ex, $"Makine {machineId} için PLC kilit yazma hatası");
+                                }
+                                return; // Makine başlatılmasın!
+                            }
+
+                            // EĞER <60 saniye VEYA Reason dolu → MachineEvent'i kapat, makine başlasın
+                            openEvent.EndTime = now;
+                            _db.MachineEvents.Update(openEvent);
+                            await _db.SaveChangesAsync();
+                            _logger.LogInformation($"✅ MachineEvent #{openEvent.Id} kapatıldı - Makine {machineId} başladı (Reason: {openEvent.Reason ?? "Tanımsız"}, Süre: {elapsedSeconds:F0}sn)");
+                        }
+
+                        // 2. Makine START - Yeni MachineSession aç
+                        if (openSession == null)
+                        {
+                            var newSession = new MachineSession
+                            {
+                                MachineId = machineId,
+                                StartTime = now,
+                                IsActive = true,
+                                Status = MachineSessionStatus.Aktif
+                            };
+                            _db.MachineSessions.Add(newSession);
                             try
                             {
-                                var machine = await _db.Machines.FirstOrDefaultAsync(m => m.Id == machineId);
-                                if (machine != null && !string.IsNullOrEmpty(machine.PLCIpAddress) && !string.IsNullOrEmpty(machine.PLCFaultBitAddress))
+                                await _db.SaveChangesAsync();
+                                _logger.LogInformation($"✅ Yeni MachineSession #{newSession.Id} - Makine {machineId} çalışmaya başladı");
+                            }
+                            catch (DbUpdateException ex)
+                            {
+                                // UNIQUE constraint violation (duplicate open session): ignore sessizce
+                                if (ex.InnerException != null && ex.InnerException.Message.Contains("IX_MachineSessions_MachineId_OpenSession"))
                                 {
-                                    var plc = new Plc(
-                                        CpuType.S7300,
-                                        machine.PLCIpAddress,
-                                        (short)(machine.PLCRack ?? 0),
-                                        (short)(machine.PLCSlot ?? 2)
-                                    );
-                                    plc.Open();
-                                    plc.Write(machine.PLCFaultBitAddress, true); // Kilit: 1
-                                    plc.Close();
-                                    _logger.LogInformation($"🔒 PLC kilit bayrağı SET edildi - Makine {machineId} (Sebep seçilmedi)");
+                                    _logger.LogWarning($"⚠️ Aynı anda iki MachineSession açılmaya çalışıldı, duplicate engellendi (Makine {machineId})");
+                                    // Sessizce ignore et
                                 }
                                 else
                                 {
-                                    _logger.LogWarning($"Makine {machineId} için PLC adres bilgileri eksik, kilit gönderilemedi.");
+                                    throw;
                                 }
                             }
-                            catch (Exception ex)
-                            {
-                                _logger.LogError(ex, $"Makine {machineId} için PLC kilit yazma hatası");
-                            }
-                            if (_mockEnabled)
-                            {
-                                _machineRunningState[machineId] = false;
-                            }
-                            return; // Makine başlatılmasın!
-                        }
-                        
-                        // EĞER <60 saniye VEYA Reason dolu → MachineEvent'i kapat, makine başlasın
-                        openEvent.EndTime = now;
-                        _db.MachineEvents.Update(openEvent);
-                        await _db.SaveChangesAsync();
-                        _logger.LogInformation($"✅ MachineEvent #{openEvent.Id} kapatıldı - Makine {machineId} başladı (Reason: {openEvent.Reason ?? "Tanımsız"}, Süre: {elapsedSeconds:F0}sn)");
-                    }
-                    
-                    // 2. Makine START - Yeni MachineSession aç
-                    if (openSession == null)
-                    {
-                        var newSession = new MachineSession
-                        {
-                            MachineId = machineId,
-                            StartTime = now,
-                            IsActive = true
-                        };
-                        _db.MachineSessions.Add(newSession);
-                        await _db.SaveChangesAsync();
-                        _logger.LogInformation($"✅ Yeni MachineSession #{newSession.Id} - Makine {machineId} çalışmaya başladı");
 
-                        // ÖNEMLİ: WorkerEvent'leri KAPATMA!
-                        // Çalışan hala boşta, istediği makineye gidebilir
-                        // Kart okuttuğu anda WorkerEvent kapanacak (WorkSessionsController'da)
-                        _logger.LogInformation($"ℹ️ Makine {machineId} başladı - Çalışanlar kart okutana kadar WorkerEvent'ler açık kalacak");
+                            // ÖNEMLİ: WorkerEvent'leri KAPATMA!
+                            // Çalışan hala boşta, istediği makineye gidebilir
+                            // Kart okuttuğu anda WorkerEvent kapanacak (WorkSessionsController'da)
+                            _logger.LogInformation($"ℹ️ Makine {machineId} başladı - Çalışanlar kart okutana kadar WorkerEvent'ler açık kalacak");
+                        }
+                        else
+                        {
+                            _logger.LogWarning($"⚠️ Makine {machineId} zaten çalışıyor (MachineSession #{openSession.Id})");
+                        }
                     }
                     else
                     {
-                        _logger.LogWarning($"⚠️ Makine {machineId} zaten çalışıyor (MachineSession #{openSession.Id})");
-                    }
-                }
-                else
-                {
-                    var now = DateTime.Now;
-                    
-                    // Makine STOP - Açık MachineSession'ı kapat
-                    if (openSession != null)
-                    {
-                        openSession.EndTime = now;
-                        openSession.IsActive = false;
-                        openSession.EndReason = "Makine durdu (PLC)";
-                        _db.MachineSessions.Update(openSession);
-                        await _db.SaveChangesAsync();
-                        _logger.LogInformation($"🛑 MachineSession #{openSession.Id} kapatıldı - Makine {machineId} durdu");
-                    }
-                    else
-                    {
-                        _logger.LogWarning($"⚠️ Makine {machineId} durdu ama açık MachineSession yok");
-                    }
-                    
-                    // ÖNEMLİ: O makinede çalışan TÜM çalışanların WorkSession'larını kapat ve WorkerEvent oluştur
-                    // NOT: IsActive kontrolü YOK - çünkü WorkSession zaten kapanmış olabilir
-                    var activeWorkSessions = await _db.WorkSessions
-                        .Where(ws => ws.MachineId == machineId && ws.EndTime == null)
-                        .ToListAsync();
-                    
-                    // EĞER WORKSESSION YOK AMA MAKINE DAHA ÖNCE ÇALIŞIYORDU:
-                    // Son 10 saniye içinde kapanan WorkSession'ları al (makine durmadan hemen önce kapanmış olabilir)
-                    if (activeWorkSessions.Count == 0)
-                    {
-                        var recentlyClosed = await _db.WorkSessions
-                            .Where(ws => ws.MachineId == machineId 
-                                      && ws.EndTime != null 
-                                      && ws.EndTime.Value >= now.AddSeconds(-10))
+                        var now = DateTime.Now;
+
+                        // Makine STOP - Açık MachineSession'ı kapat
+                        if (openSession != null)
+                        {
+                            openSession.EndTime = now;
+                            openSession.IsActive = false;
+                            openSession.EndReason = "Makine durdu (PLC)";
+                            _db.MachineSessions.Update(openSession);
+                            await _db.SaveChangesAsync();
+                            _logger.LogInformation($"🛑 MachineSession #{openSession.Id} kapatıldı - Makine {machineId} durdu");
+                        }
+                        else
+                        {
+                            _logger.LogWarning($"⚠️ Makine {machineId} durdu ama açık MachineSession yok");
+                        }
+
+                        // ÖNEMLİ: O makinede çalışan TÜM çalışanların WorkSession'larını kapat ve WorkerEvent oluştur
+                        // NOT: IsActive kontrolü YOK - çünkü WorkSession zaten kapanmış olabilir
+                        var activeWorkSessions = await _db.WorkSessions
+                            .Where(ws => ws.MachineId == machineId && ws.EndTime == null)
                             .ToListAsync();
-                        
-                        if (recentlyClosed.Count > 0)
+
+                        // EĞER WORKSESSION YOK AMA MAKINE DAHA ÖNCE ÇALIŞIYORDU:
+                        // Son 10 saniye içinde kapanan WorkSession'ları al (makine durmadan hemen önce kapanmış olabilir)
+                        if (activeWorkSessions.Count == 0)
                         {
-                            _logger.LogInformation($"🔍 Makine {machineId} - Son 10sn içinde {recentlyClosed.Count} WorkSession kapanmış, onlar için WorkerEvent oluşturulacak");
-                            activeWorkSessions = recentlyClosed;
+                            var recentlyClosed = await _db.WorkSessions
+                                .Where(ws => ws.MachineId == machineId 
+                                          && ws.EndTime != null 
+                                          && ws.EndTime.Value >= now.AddSeconds(-10))
+                                .ToListAsync();
+
+                            if (recentlyClosed.Count > 0)
+                            {
+                                _logger.LogInformation($"🔍 Makine {machineId} - Son 10sn içinde {recentlyClosed.Count} WorkSession kapanmış, onlar için WorkerEvent oluşturulacak");
+                                activeWorkSessions = recentlyClosed;
+                            }
                         }
-                    }
-                    
-                    _logger.LogInformation($"🔍 Makine {machineId} durdu - {activeWorkSessions.Count} aktif WorkSession bulundu");
-                    
-                    foreach (var workSession in activeWorkSessions)
-                    {
-                        // WorkSession'ı kapat (sadece açık olanları)
-                        if (workSession.EndTime == null)
+
+                        _logger.LogInformation($"🔍 Makine {machineId} durdu - {activeWorkSessions.Count} aktif WorkSession bulundu");
+
+                        foreach (var workSession in activeWorkSessions)
                         {
-                            workSession.EndTime = now;
-                            workSession.DurationHours = (now - workSession.StartTime).TotalHours;
-                            workSession.EndReason = "Makine Durdu";
-                            workSession.IsActive = false;
-                            _db.WorkSessions.Update(workSession);
-                            _logger.LogInformation($"🛑 WorkSession #{workSession.Id} kapatıldı - Çalışan #{workSession.EmployeeId}");
+                            // WorkSession'ı kapat (sadece açık olanları)
+                            if (workSession.EndTime == null)
+                            {
+                                workSession.EndTime = now;
+                                workSession.DurationHours = (now - workSession.StartTime).TotalHours;
+                                workSession.EndReason = "Makine Durdu";
+                                workSession.IsActive = false;
+                                _db.WorkSessions.Update(workSession);
+                                _logger.LogInformation($"🛑 WorkSession #{workSession.Id} kapatıldı - Çalışan #{workSession.EmployeeId}");
+                            }
                         }
-                    }
-                    await _db.SaveChangesAsync();
-                    
-                    // WorkerEvent oluştur (makine duruşu molası)
-                    foreach (var workSession in activeWorkSessions)
-                    {
-                        var workerEvent = new WorkerEvent
+                        await _db.SaveChangesAsync();
+
+                        // WorkerEvent oluştur (makine duruşu molası)
+                        foreach (var workSession in activeWorkSessions)
                         {
-                            EmployeeId = workSession.EmployeeId,
-                            WorkSessionId = workSession.Id,
-                            StartTime = now,
-                            Reason = "Makine Durdu", // Henüz sebep belli değil
-                            CreatedAt = now
-                        };
-                        _db.WorkerEvents.Add(workerEvent);
-                        _logger.LogInformation($"✅ WorkerEvent oluşturuldu - Çalışan #{workSession.EmployeeId} (Makine Durdu)");
+                            var workerEvent = new WorkerEvent
+                            {
+                                EmployeeId = workSession.EmployeeId,
+                                WorkSessionId = workSession.Id,
+                                StartTime = now,
+                                Reason = "Makine Durdu", // Henüz sebep belli değil
+                                CreatedAt = now
+                            };
+                            _db.WorkerEvents.Add(workerEvent);
+                            _logger.LogInformation($"✅ WorkerEvent oluşturuldu - Çalışan #{workSession.EmployeeId} (Makine Durdu)");
+                        }
+                        await _db.SaveChangesAsync();
                     }
-                    await _db.SaveChangesAsync();
+                    await transaction.CommitAsync();
                 }
             }
             catch (Exception ex)
