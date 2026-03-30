@@ -11,6 +11,7 @@ interface Employee {
   name: string;
   cardNumber: string;
   department: string;
+  position: string;
   currentMachine?: string;
   workStartTime?: string;
   workEndTime?: string;
@@ -360,6 +361,7 @@ const AdminPanel: React.FC = () => {
               name: emp.name,
               cardNumber: emp.cardNumber,
               department: emp.department,
+              position: emp.position,
               currentMachine: mac?.name,
               workStartTime: activeSession ? parseApiDate(activeSession.startTime ?? activeSession.StartTime).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }) : undefined,
               workEndTime: undefined,
@@ -757,6 +759,7 @@ const AdminPanel: React.FC = () => {
             name: employee.name,
             cardNumber: employee.cardNumber,
             department: employee.department,
+            position: employee.position,
             currentMachine: activeMachine ? activeMachine.name : undefined,
             workStartTime: activeSession ? parseApiDate(activeSession.startTime ?? activeSession.StartTime).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }) : undefined,
             workEndTime: activeSession ? undefined : undefined,
@@ -852,17 +855,17 @@ const AdminPanel: React.FC = () => {
     return `${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
   };
 
-  // const handleEfficiencyFilterChange = (field: string, value: string) => {
-  //   setEfficiencyFilters(prev => ({
-  //     ...prev,
-  //     [field]: value
-  //   }));
-  // };
+  const handleEfficiencyFilterChange = (field: string, value: string) => {
+    setEfficiencyFilters(prev => ({
+      ...prev,
+      [field]: value
+    }));
+  };
 
-  // const generateEfficiencyReport = () => {
-  //   setShowEfficiencyData(true);
-  //   setSuccess(`Verimlilik raporu oluşturuldu: ${efficiencyFilters.startDate} - ${efficiencyFilters.endDate} (${efficiencyFilters.analysisType === 'employee' ? 'Çalışan' : 'Makine'} bazlı)`);
-  // };
+  const generateEfficiencyReport = () => {
+    setShowEfficiencyData(true);
+    setSuccess(`Verimlilik raporu oluşturuldu: ${efficiencyFilters.startDate} - ${efficiencyFilters.endDate} (${efficiencyFilters.analysisType === 'employee' ? 'Çalışan' : 'Makine'} bazlı)`);
+  };
 
   const viewMachineEmployees = async (machineId: number, machineName: string) => {
     setSelectedMachineId(machineId);
@@ -972,7 +975,7 @@ const AdminPanel: React.FC = () => {
               return (
                 <tr key={employee.id}>
                   <td><strong>{employee.name}</strong></td>
-                  <td>{employee.department}</td>
+                  <td>{employee.position}</td>
                   <td>{employee.cardNumber}</td>
                   <td>{employee.clockInTime ? formatDateTimeTR(employee.clockInTime) : '-'}</td>
                   <td>
@@ -3478,10 +3481,13 @@ const AdminPanel: React.FC = () => {
               <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#b72dc9', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>İplik Değişimi:</b> İplik değiştirme işlemi nedeniyle makinenin durduğu süre.</li>
               <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#fbbf24', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Tanımsız Duruş:</b> Nedeni belirlenemeyen veya sisteme girilmemiş duruşlar.</li>
               <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#5e094b', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Makine Başlatılmadı:</b> Vardiya başında makinenin hiç başlatılmadığı süre.</li>
-              
             </ul>
           </div>
-
+          <div className="report-filters" style={{ marginTop: '8px', display: 'flex', gap: '8px', alignItems: 'center' }}>
+            <input type="date" className="form-input" value={reportStart} onChange={(e)=>setReportStart(e.target.value)} style={{ width: '140px', padding: '6px 8px', fontSize: '13px' }} />
+            <input type="date" className="form-input" value={reportEnd} onChange={(e)=>setReportEnd(e.target.value)} style={{ width: '140px', padding: '6px 8px', fontSize: '13px' }} />
+            <button className="btn btn-primary" onClick={fetchReports} style={{ padding: '6px 12px', fontSize: '13px' }}>Grafikleri Güncelle</button>
+          </div>
           {machineReport && machineReport.length > 0 ? (
             <div style={{ marginTop: '16px' }}>
               <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginBottom: '8px' }}>
@@ -4038,15 +4044,19 @@ const AdminPanel: React.FC = () => {
           <h2>👥 Çalışan Grafikler</h2>
           {/* Legend Açıklama Kutusu */}
           <div style={{ background: '#f1f5f9', border: '1px solid #cbd5e1', borderRadius: 8, padding: '12px 16px', margin: '12px 0', fontSize: 13, color: '#334155', maxWidth: 600 }}>
-            
             <ul style={{ margin: '8px 0 0 0', padding: '0 0 0 18px' }}>
               <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#6366f1', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Net Vardiya Süresi:</b> Vardiya başlangıcı ile bitişi arasındaki toplam süreden, tanımlı molaların çıkarılmasıyla elde edilen net çalışma süresidir. Makinenin/çalışanın teorik olarak çalışabileceği toplam süreyi gösterir.</li>
               <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#16a34a', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Etkin Süre:</b> Çalışanın makine başında aktif olarak çalıştığı süre.</li>
               <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#f59e0b', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Kişisel Mola:</b> Çalışanın kişisel nedenlerle (yemek, tuvalet, dinlenme vb.) verdiği molalar.</li>
               <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#ef4444', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Makine Duruşu:</b> Çalışanın çalıştığı makinenin arıza veya başka bir nedenle durduğu süre.</li>
               <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#5e094b', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Makine Başlatılmadı:</b> Çalışanın vardiya başında makineyi başlatmadığı süre.</li>
-              <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#94a3b8', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Boş Süre (Vardiya):</b> Çalışanın vardiya süresinde herhangi bir makinede çalışmadığı süre.</li>
+              <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#94a3b8', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Kalan Süre (Vardiya):</b> Çalışanın vardiya süresinde herhangi bir makinede çalışmadığı süre.</li>
             </ul>
+          </div>
+          <div className="report-filters" style={{ marginTop: '8px', display: 'flex', gap: '8px', alignItems: 'center' }}>
+            <input type="date" className="form-input" value={reportStart} onChange={(e)=>setReportStart(e.target.value)} style={{ width: '140px', padding: '6px 8px', fontSize: '13px' }} />
+            <input type="date" className="form-input" value={reportEnd} onChange={(e)=>setReportEnd(e.target.value)} style={{ width: '140px', padding: '6px 8px', fontSize: '13px' }} />
+            <button className="btn btn-primary" onClick={fetchReports} style={{ padding: '6px 12px', fontSize: '13px' }}>Grafikleri Güncelle</button>
           </div>
 
           {employeeReport && employeeReport.length > 0 ? (

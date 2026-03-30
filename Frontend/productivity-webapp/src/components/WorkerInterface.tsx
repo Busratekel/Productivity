@@ -1277,7 +1277,7 @@ const WorkerInterface: React.FC = () => {
             >
               <h2 style={{marginBottom: 24, marginTop: 0, fontWeight: 500, color: '#222', letterSpacing: 1}}>
                 <span role="img" aria-label="user" style={{marginRight: 8, fontSize: 15}}>👤</span>
-                Sicil Numarası ve Şifre ile Giriş Yapın
+                Sicil Numaranızın son 4 hanesi ve Şifreniz ile Giriş Yapın
               </h2>
               <form
                 onSubmit={e => {

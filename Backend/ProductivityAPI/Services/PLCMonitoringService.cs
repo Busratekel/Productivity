@@ -251,20 +251,24 @@ namespace ProductivityAPI.Services
                                 db.MachineSessions.Update(openSession);
                                 await db.SaveChangesAsync();
                                 _logger.LogInformation($"Makine {machine.Id} için statü 0 session kapatıldı, PLC sinyali geldi.");
-                                // Statü 1 session yoksa aç
-                                var activeSession = await db.MachineSessions.FirstOrDefaultAsync(ms => ms.MachineId == machine.Id && ms.EndTime == null && ms.Status == MachineSessionStatus.Aktif);
-                                if (activeSession == null)
+                                // Statü 1 session yoksa aç - YALNIZCA PLC SİNYALİ GERÇEKTEN VARSA
+                                var latestStatus = await plcService.GetMachineStatusAsync(machine.Id);
+                                if (latestStatus != null && latestStatus.IsRunning)
                                 {
-                                    var session = new MachineSession
+                                    var activeSession = await db.MachineSessions.FirstOrDefaultAsync(ms => ms.MachineId == machine.Id && ms.EndTime == null && ms.Status == MachineSessionStatus.Aktif);
+                                    if (activeSession == null)
                                     {
-                                        MachineId = machine.Id,
-                                        StartTime = now,
-                                        IsActive = true,
-                                        Status = MachineSessionStatus.Aktif
-                                    };
-                                    db.MachineSessions.Add(session);
-                                    await db.SaveChangesAsync();
-                                    _logger.LogInformation($"Makine {machine.Id} için statü 1 session açıldı (Aktif)");
+                                        var session = new MachineSession
+                                        {
+                                            MachineId = machine.Id,
+                                            StartTime = now,
+                                            IsActive = true,
+                                            Status = MachineSessionStatus.Aktif
+                                        };
+                                        db.MachineSessions.Add(session);
+                                        await db.SaveChangesAsync();
+                                        _logger.LogInformation($"Makine {machine.Id} için statü 1 session açıldı (Aktif)");
+                                    }
                                 }
                             }
                         }

@@ -667,6 +667,18 @@ namespace ProductivityAPI.Controllers
             {
                 var eSessions = sessions.Where(s => s.EmployeeId == emp.Id).ToList();
 
+                // Çalışanın vardiya/gün içindeki tüm WorkSession sürelerinin toplamı (molalar/duruşlar hariç, sadece oturum süreleri)
+                double workSessionTotalHours = 0;
+                foreach (var ws in eSessions)
+                {
+                    var wsEnd = ws.EndTime ?? (DateTime.Now < end ? DateTime.Now : end);
+                    if (wsEnd <= start) continue;
+                    var wsStartClamped = ws.StartTime < start ? start : ws.StartTime;
+                    var wsEndClamped = wsEnd > end ? end : wsEnd;
+                    if (wsEndClamped <= wsStartClamped) continue;
+                    workSessionTotalHours += (wsEndClamped - wsStartClamped).TotalHours;
+                }
+
                 // Toplam çalışma saati (oturumlar)
                 double totalWorkHours = 0;
                 int productionCount = 0;
@@ -1075,7 +1087,7 @@ namespace ProductivityAPI.Controllers
 
                 // Verimlilik hesaplaması için: Kişisel molalar ve makine başlatılamadı çıkarılır
                 // Etkin süre: Sadece aktif çalışma (work session) sürelerinden kişisel molalar çıkarılır
-                var effectiveHours = Math.Max(0, shiftHoursUntilNow - (makineBaslatilmadiHours + personalBreakHours + machineDowntimeHoursRaw));
+                var effectiveHours = Math.Max(0, totalWorkHours - (makineBaslatilmadiHours + personalBreakHours + machineDowntimeHoursRaw));
                 var idleHours = Math.Max(0, totalShiftHours - effectiveHours);
 
                 double productivityPerHour = effectiveHours > 0 ? Math.Round(productionCount / effectiveHours, 2) : 0;
@@ -1242,6 +1254,7 @@ namespace ProductivityAPI.Controllers
                         EmployeeName = emp.Name,
                         TotalShiftHours = Math.Round(totalShiftHours, 2), // Net vardiya süresi (mola çıkarılmış)
                         TotalWorkHours = Math.Round(totalWorkHours, 2),
+                        WorkSessionTotalHours = Math.Round(workSessionTotalHours, 2), // Tüm WorkSession sürelerinin toplamı
                         PersonalBreakHours = Math.Round(personalBreakHours, 2), // Sadece kişisel molalar (hesaplamalar için)
                         TotalBreakHoursForDisplay = Math.Round(finalTotalBreakHours, 2), // Kişisel + makine duruşu (gösterim için)
                         MachineDowntimeHours = Math.Round(finalMachineDowntimeHours, 2), // Makine duruşu (breakReasonDetails'den hesaplanmış, tutarlılık için)
@@ -1367,6 +1380,7 @@ namespace ProductivityAPI.Controllers
         public string EmployeeName { get; set; } = string.Empty;
         public double TotalShiftHours { get; set; }
         public double TotalWorkHours { get; set; }
+        public double WorkSessionTotalHours { get; set; }
         public double PersonalBreakHours { get; set; }
         public double TotalBreakHoursForDisplay { get; set; }
         public double MachineDowntimeHours { get; set; } // YENİ: Makine duruşları
