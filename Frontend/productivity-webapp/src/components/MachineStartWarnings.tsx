@@ -140,7 +140,7 @@ const MachineStartWarnings: React.FC<MachineStartWarningsProps> = ({ showCloseBu
               {w.machineName.toUpperCase()} MAKİNESİ
             </div>
             <div style={{ fontSize: "2.1rem", fontWeight: 800, marginBottom: 10, color: "black" }}>
-              {formatDuration(w.durationMinutes)}'dır başlatılmadı!
+              {formatDuration(w.durationMinutes + 2)}'dır başlatılmadı!
             </div>
             {w.employee && (
               <div style={{ fontSize: "1.7rem", color: "#b00", fontWeight: 700, marginTop: 18, letterSpacing: 1 }}>

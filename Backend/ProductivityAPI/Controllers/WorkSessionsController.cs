@@ -117,27 +117,9 @@ namespace ProductivityAPI.Controllers
             // VARDİYA SAATİ KONTROLÜ EKLENDİ (değişken çakışmasını önlemek için now -> nowShiftCheck)
             var nowShiftCheck = DateTime.Now;
             var activeShift = await _context.Shifts.FirstOrDefaultAsync(s => s.IsActive && nowShiftCheck.Date >= s.StartDate && nowShiftCheck.Date <= s.EndDate);
-            if (activeShift == null)
+            if (!ProductivityAPI.Services.ShiftHelper.IsInShift(nowShiftCheck, activeShift))
             {
-                return BadRequest("Şu anda aktif bir vardiya yok. Vardiya saatleri dışında session açılamaz.");
-            }
-            var shiftStart = activeShift.StartTime;
-            var shiftEnd = activeShift.EndTime;
-            var currentTime = TimeOnly.FromDateTime(nowShiftCheck);
-            bool isInShift = false;
-            if (shiftStart < shiftEnd)
-            {
-                isInShift = currentTime >= shiftStart && currentTime <= shiftEnd;
-            }
-            else
-            {
-                // Gece vardiyası (örn. 22:00-06:00)
-                isInShift = currentTime >= shiftStart || currentTime <= shiftEnd;
-            }
-            if (!isInShift)
-            {
-                var errorMessage = $"Şu an vardiya saatleri dışında. Vardiya: {shiftStart} - {shiftEnd}. Şu an: {currentTime}";
-                return BadRequest(new { message = errorMessage });
+                return BadRequest("Şu anda vardiya saatleri dışında. Session açılamaz.");
             }
             // Önce çalışanın aktif oturumunu kontrol et
             var activeSession = await _context.WorkSessions

@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using ProductivityAPI.Data;
 using ProductivityAPI.Hubs;
 using ProductivityAPI.Models;
+using ProductivityAPI.Services;
 
 namespace ProductivityAPI.Controllers
 {
@@ -13,11 +14,13 @@ namespace ProductivityAPI.Controllers
     {
         private readonly ProductivityDbContext _context;
         private readonly IHubContext<ProductivityHub> _hubContext;
+        private readonly IPLCService _plcService;
 
-        public MachineEventsController(ProductivityDbContext context, IHubContext<ProductivityHub> hubContext)
+        public MachineEventsController(ProductivityDbContext context, IHubContext<ProductivityHub> hubContext, IPLCService plcService)
         {
             _context = context;
             _hubContext = hubContext;
+            _plcService = plcService;
         }
 
         // GET: api/machineevents
@@ -47,8 +50,20 @@ namespace ProductivityAPI.Controllers
         public async Task<ActionResult<MachineEvent>> StartMachineEvent([FromBody] StartMachineEventRequest request)
         {
             Console.WriteLine($"[MachineEventsController] Event açma isteği: MachineId={request.MachineId}, EventType={request.EventType}, Description={request.Description}");
+            var machine = await _context.Machines.FirstOrDefaultAsync(m => m.Id == request.MachineId);
+            var now = DateTime.Now;
+            var activeShift = await _context.Shifts.FirstOrDefaultAsync(s => s.IsActive);
+
+            if (machine == null || !machine.isPlannedToWork || !machine.scheduleStartDate.HasValue || !machine.scheduleEndDate.HasValue
+                || now < machine.scheduleStartDate.Value || now > machine.scheduleEndDate.Value
+                || activeShift == null || !ShiftHelper.IsInShift(now, activeShift))
+            {
+                Console.WriteLine($"[MachineEventsController] HATA: MachineId={request.MachineId} planlı değil veya mesai saatinde değil, event açılamaz!");
+                return BadRequest("Makine planlı değil veya mesai saatinde değilken event açılamaz.");
+            }
             using (var transaction = await _context.Database.BeginTransactionAsync())
             {
+                
                 // Önce aktif bir event var mı kontrol et (transaction içinde)
                 var activeEvent = await _context.MachineEvents
                     .Where(me => me.MachineId == request.MachineId && me.EndTime == null)
@@ -78,6 +93,7 @@ namespace ProductivityAPI.Controllers
                     openSession.EndReason = "Event Açıldı (Otomatik Kapatma)";
                     _context.MachineSessions.Update(openSession);
                     await _context.SaveChangesAsync();
+                    // Kapatma işlemi tamamlandıktan sonra yeni session açılacaksa tekrar kontrol yapılmalı
                     Console.WriteLine($"[MachineEventsController] UYARI: MachineId={request.MachineId} için açık MachineSession kapatıldı (SessionId={openSession.Id})");
                 }
 
@@ -93,6 +109,9 @@ namespace ProductivityAPI.Controllers
 
                 _context.MachineEvents.Add(machineEvent);
                 await _context.SaveChangesAsync();
+
+                // --- PLC KİLİDİ SETLE (Makineyi kilitle) ---
+                await _plcService.LockMachineAsync(request.MachineId);
 
                 await transaction.CommitAsync();
 
@@ -168,6 +187,7 @@ namespace ProductivityAPI.Controllers
             var openEvent = await _context.MachineEvents
                 .Where(e => e.MachineId == request.MachineId && e.Id == request.EventId && e.EndTime == null)
                 .FirstOrDefaultAsync();
+            var isRunning = await _plcService.IsMachineRunningAsync(request.MachineId);
 
             if (openEvent == null)
             {
@@ -175,6 +195,15 @@ namespace ProductivityAPI.Controllers
             }
 
             openEvent.Reason = request.Reason;
+            openEvent.Description = "Sebep Seçildi: " + openEvent.Reason;
+            if(isRunning)
+             {
+                openEvent.EndTime = DateTime.Now;
+             }
+             else
+             {
+                openEvent.EndTime = null; // Makine hala duruyorsa EndTime null kalır
+             }
             // EventType'ı Reason'a göre belirle
             openEvent.EventType = request.Reason switch
             {
@@ -188,7 +217,10 @@ namespace ProductivityAPI.Controllers
             _context.MachineEvents.Update(openEvent);
             await _context.SaveChangesAsync();
 
-            // ÖNEMLİ: O makinedeki çalışanların WorkerEvent Reason'larını da güncelle
+            // PLC kilidini kaldır
+            await _plcService.UnlockMachineAsync(request.MachineId);
+
+            // O makinedeki çalışanların WorkerEvent Reason'larını da güncelle
             var workerEvents = await _context.WorkerEvents
                 .Include(we => we.WorkSession)
                 .Where(we => we.WorkSession!.MachineId == request.MachineId 
@@ -203,7 +235,26 @@ namespace ProductivityAPI.Controllers
             }
             await _context.SaveChangesAsync();
 
-            return Ok(new { Message = $"MachineEvent ve {workerEvents.Count} WorkerEvent Reason güncellendi: {request.Reason}" });
+            // Event kapandıktan sonra makine çalışıyorsa session otomatik aç
+            var machine = await _context.Machines.FirstOrDefaultAsync(m => m.Id == request.MachineId);
+            if (machine != null && await _plcService.IsMachineRunningAsync(machine.Id))
+            {
+                var anyOpenSession = await _context.MachineSessions.AnyAsync(ms => ms.MachineId == request.MachineId && ms.EndTime == null);
+                if (!anyOpenSession)
+                {
+                    var session = new MachineSession
+                    {
+                        MachineId = request.MachineId,
+                        StartTime = DateTime.Now,
+                        IsActive = true,
+                        Status = MachineSessionStatus.Aktif
+                    };
+                    _context.MachineSessions.Add(session);
+                    await _context.SaveChangesAsync();
+                }
+            }
+
+            return Ok(new { Message = $"MachineEvent kapatıldı, PLC kilidi kaldırıldı ve {workerEvents.Count} WorkerEvent Reason güncellendi: {request.Reason}" });
         }
 
 

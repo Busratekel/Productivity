@@ -326,7 +326,7 @@ namespace ProductivityAPI.Controllers
                             var sessionEnd = ms.EndTime ?? DateTime.Now;
                             var dStart = start.Date;
                             var dEnd = end.Date;
-                            double extra = 5.0 / 60.0; // 5 dakika saat cinsinden
+                            double extra = 2.0 / 60.0; // 2 dakika saat cinsinden
                             if (!shiftStart.HasValue || !shiftEnd.HasValue) return 0;
                             for (var d = dStart; d <= dEnd; d = d.AddDays(1))
                             {
@@ -344,7 +344,7 @@ namespace ProductivityAPI.Controllers
                                 if (effEnd > effStart)
                                     total += (effEnd - effStart).TotalHours;
                             }
-                            // Her session'a +5 dakika ekle
+                            // Her session'a +2 dakika ekle
                             total += extra;
                             return total;
                         })
@@ -453,7 +453,7 @@ namespace ProductivityAPI.Controllers
                 //Verimlilik = (Etkin Çalışma / Vardiya) × 100
                
 
-                var effectiveHours = Math.Max(0, shiftHoursUntilNow - (breakdownHours + makineBaslatilmadiHours));
+                var effectiveHours = Math.Max(0, operatingHours - (breakdownHours + makineBaslatilmadiHours));
                 var idleHours = Math.Max(0, totalShiftHours - effectiveHours);
                 
                 if (totalShiftHours > 0)
@@ -679,6 +679,12 @@ namespace ProductivityAPI.Controllers
                     workSessionTotalHours += (wsEndClamped - wsStartClamped).TotalHours;
                 }
 
+                // DateTime? firstSessionStartTime = eSessions
+                //     .Where(ws => (ws.EndTime ?? (DateTime.Now < end ? DateTime.Now : end)) > start)
+                //     .OrderBy(ws => ws.StartTime)
+                //     .Select(ws => ws.StartTime)
+                //     .FirstOrDefault();
+
                 // Toplam çalışma saati (oturumlar)
                 double totalWorkHours = 0;
                 int productionCount = 0;
@@ -790,7 +796,7 @@ namespace ProductivityAPI.Controllers
 
                                 if (targetPerHour > 0 && effectiveExpectedHours > 0)
                                 {
-                                    expectedProduction += (effectiveExpectedHours * (targetPerHour / concurrent));
+                                    expectedProduction += effectiveExpectedHours * (targetPerHour / concurrent);
                                 }
                             }
                         }
@@ -902,7 +908,7 @@ namespace ProductivityAPI.Controllers
                         }
                     }
                     // YENİ: Makine duruşları (Reason'da "Makine Durdu:" olanlar)
-                    else if (e.Reason != null && e.Reason.StartsWith("Makine Durdu:"))
+                    else if (e.Reason != null && e.Reason.StartsWith("Makine Durdu"))
                     {
                         // WorkerEvent'in StartTime ve EndTime'ından direkt duruş süresini hesapla
                         var eEnd = e.EndTime ?? (DateTime.Now < end ? DateTime.Now : end); // EndTime null ise şu anki zamanı veya rapor bitiş zamanını kullan
@@ -1258,6 +1264,7 @@ namespace ProductivityAPI.Controllers
                         PersonalBreakHours = Math.Round(personalBreakHours, 2), // Sadece kişisel molalar (hesaplamalar için)
                         TotalBreakHoursForDisplay = Math.Round(finalTotalBreakHours, 2), // Kişisel + makine duruşu (gösterim için)
                         MachineDowntimeHours = Math.Round(finalMachineDowntimeHours, 2), // Makine duruşu (breakReasonDetails'den hesaplanmış, tutarlılık için)
+                        //FirstSessionStartTime = firstSessionStartTime,
                         BreakReasons = breakReasonStr,
                         BreakReasonDetails = breakReasonDetails,
                         EffectiveHours = Math.Round(effectiveHours, 2),
@@ -1329,7 +1336,7 @@ namespace ProductivityAPI.Controllers
         double? notStartedDuration = null;
         if (notStartedSession != null)
         {
-            notStartedDuration = (now - notStartedSession.StartTime).TotalMinutes + 5;
+            notStartedDuration = (now - notStartedSession.StartTime).TotalMinutes + 2;
         }
 
         return Ok(new {
@@ -1380,6 +1387,7 @@ namespace ProductivityAPI.Controllers
         public string EmployeeName { get; set; } = string.Empty;
         public double TotalShiftHours { get; set; }
         public double TotalWorkHours { get; set; }
+        //public DateTime? FirstSessionStartTime { get; set; }
         public double WorkSessionTotalHours { get; set; }
         public double PersonalBreakHours { get; set; }
         public double TotalBreakHoursForDisplay { get; set; }

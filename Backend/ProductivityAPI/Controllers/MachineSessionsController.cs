@@ -174,7 +174,6 @@ namespace ProductivityAPI.Controllers
                 {
                     EmployeeId = session.EmployeeId,
                     WorkSessionId = session.Id,
-                    EventType= WorkerEventType.MakineArızası,
                     StartTime = now,
                     Reason = $"Makine Durdu: {request.Reason}",
                     CreatedAt = now
