@@ -267,6 +267,30 @@ namespace ProductivityAPI.Services
             }
         }
 
+        public async Task<bool> IsMachineLockedAsync(int machineId)
+        {
+            if (_mockEnabled)
+            {
+                // Mock: Kilitli değil gibi göster
+                return false;
+            }
+            var machine = await _db.Machines.FindAsync(machineId);
+            if (machine == null || string.IsNullOrEmpty(machine.PLCFaultBitAddress))
+                return false;
+            var plc = await GetOrCreatePlcConnectionAsync(machine.PLCIpAddress, (short)(machine.PLCRack ?? 0), (short)(machine.PLCSlot ?? 1));
+            if (plc == null || !plc.IsConnected)
+                return false;
+            try
+            {
+                var fault = plc.Read(machine.PLCFaultBitAddress);
+                return fault is bool b && b; // true ise kilitli
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         public async Task<List<MachineStatus>> GetAllMachinesStatusAsync()
         {
             var machines = new List<MachineStatus>();

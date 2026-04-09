@@ -159,7 +159,7 @@ namespace ProductivityAPI.Controllers
                 }
                 else if (session.IsActive)
                 {
-                    totalWorkHours += (DateTime.UtcNow - session.StartTime).TotalHours;
+                    totalWorkHours += (DateTime.Now - session.StartTime).TotalHours;
                 }
             }
 
@@ -167,7 +167,7 @@ namespace ProductivityAPI.Controllers
             var actualDuration = order.ActualEndDate.HasValue && order.ActualStartDate.HasValue
                 ? (order.ActualEndDate.Value - order.ActualStartDate.Value).TotalHours
                 : order.ActualStartDate.HasValue
-                    ? (DateTime.UtcNow - order.ActualStartDate.Value).TotalHours
+                    ? (DateTime.Now - order.ActualStartDate.Value).TotalHours
                     : 0;
 
             var today = DateTime.Today;
@@ -242,7 +242,7 @@ namespace ProductivityAPI.Controllers
                 Status = "Planned",
                 Notes = dto.Notes,
                 CreatedBy = dto.CreatedBy ?? "Admin",
-                CreatedAt = DateTime.UtcNow
+                CreatedAt = DateTime.Now
             };
 
             // DailyTargetQuantity hesapla
@@ -280,7 +280,7 @@ namespace ProductivityAPI.Controllers
             order.StartDate = dto.StartDate;
             order.EndDate = dto.EndDate;
             order.Notes = dto.Notes;
-            order.UpdatedAt = DateTime.UtcNow;
+            order.UpdatedAt = DateTime.Now;
             
             // DailyTargetQuantity hesapla
             var totalDays = (dto.EndDate - dto.StartDate).TotalDays + 1;

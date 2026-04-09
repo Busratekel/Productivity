@@ -51,7 +51,7 @@ namespace ProductivityAPI.Models
         
         public int? ProductionCount { get; set; }        // Bu session'da yapılan iş adedi
         
-        public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+        public DateTime CreatedAt { get; set; } = DateTime.Now;
         
         // Navigation properties
         [JsonIgnore]

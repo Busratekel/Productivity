@@ -316,6 +316,24 @@ const WorkerInterface: React.FC = () => {
                     >
                       🧵 İplik Değişimi
                     </button>
+                    <button
+                      className="reason-btn"
+                      tabIndex={0}
+                      onClick={() => { console.log('Üretim Plani Değişimi tıklandı', pending); handleStopReason('Üretim Planı Değişikliği', pending); }}
+                      onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { console.log('Üretim Plani Değişimi keydown', pending); handleStopReason('Üretim Planı Değişikliği', pending); }}}
+                      style={{ fontSize: '18px', padding: '20px', pointerEvents: 'auto' }}
+                    >
+                      🧵 Üretim Planı Değişikliği
+                    </button>
+                    <button
+                      className="reason-btn"
+                      tabIndex={0}
+                      onClick={() => { console.log('Operatör Molası tıklandı', pending); handleStopReason('Operatör Molası', pending); }}
+                      onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { console.log('Operatör Molası keydown', pending); handleStopReason('Operatör Molası', pending); }}}
+                      style={{ fontSize: '18px', padding: '20px', pointerEvents: 'auto' }}
+                    >
+                      🧵 Operatör Molası
+                    </button>
                   </div>
                   <p style={{ marginTop: '20px', fontSize: '14px', color: '#999', textAlign: 'center' }}>
                     ⚠️ Bu popup sayfa yenilense bile kapanmaz
@@ -410,7 +428,7 @@ const WorkerInterface: React.FC = () => {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ 
               MachineId: machineId,
-              EventType: 5, // 5 = Tanımsız (yeni)
+              EventType: 5, // 5 = DateTime.Now (yeni)
               Description: null,
               Reason: null // Başlangıçta reason null gönder
             })
@@ -1007,14 +1025,7 @@ const WorkerInterface: React.FC = () => {
 
   // Çoklu popup ve eventId desteği
   const handleStopReason = async (reason: string, pending?: { eventId: number; machineId: number; timestamp: number }) => {
-    // Sebep seçildiyse kilidi aç
-    if (pending && pending.machineId) {
-      try {
-        await fetch(`http://localhost:7001/api/plc/set-machine-lock?machineId=${pending.machineId}&value=false`, { method: 'POST' });
-      } catch (err) {
-        console.error('Makine kilit açma hatası:', err);
-      }
-    }
+    // Kilit açma işlemi backend tarafından otomatik yapılacak. Frontend'den doğrudan PLC'ye komut gönderilmiyor.
     console.log('handleStopReason çağrıldı', { reason, pending, stopMode });
     setSuccess(`Durdurma sebebi: ${reason} - Zaman: ${new Date().toLocaleTimeString('tr-TR')}`);
 
@@ -1405,10 +1416,10 @@ const WorkerInterface: React.FC = () => {
               const endDate = new Date(end.getFullYear(), end.getMonth(), end.getDate() + 1); // Bitiş gününü de dahil et
               const isTodayInRange = todayDate >= startDate && todayDate < endDate;
               // Yeşil gösterim mantığı: plan aktif, bugüne dahil ve vardiya saatinde ise
-              const showGreen = (machine.isPlannedToWork && isTodayInRange && isInShift) || machine.isRunning;
+              const showGreen = (machine.isPlannedToWork && isTodayInRange && isInShift);
               const getMachineStatusIcon = (machine: Machine) => {
               if (!machine.isRunning) return '⚫';
-              return showGreen ? '🟢' : '🔴';
+              if(machine.isRunning) return showGreen ? '🟢' : '🔴';
             };
 
             const getMachineStatusText = (machine: Machine, showGreen: boolean) => {
@@ -1765,6 +1776,24 @@ const WorkerInterface: React.FC = () => {
                   <button className="reason-btn" onClick={() => handleStopReason('İplik Değişimi', pending)} style={{ fontSize: '18px', padding: '20px' }}>
                     🧵 İplik Değişimi
                   </button>
+                  <button
+                      className="reason-btn"
+                      tabIndex={0}
+                      onClick={() => { console.log('Üretim Plani Değişimi tıklandı', pending); handleStopReason('Üretim Planı Değişikliği', pending); }}
+                      onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { console.log('Üretim Plani Değişimi keydown', pending); handleStopReason('Üretim Planı Değişikliği', pending); }}}
+                      style={{ fontSize: '18px', padding: '10px', pointerEvents: 'auto' }}
+                    >
+                      🧵 Üretim Planı Değişikliği
+                    </button>
+                    <button
+                      className="reason-btn"
+                      tabIndex={0}
+                      onClick={() => { console.log('Operatör Molası tıklandı', pending); handleStopReason('Operatör Molası', pending); }}
+                      onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { console.log('Operatör Molası keydown', pending); handleStopReason('Operatör Molası', pending); }}}
+                      style={{ fontSize: '18px', padding: '10px', pointerEvents: 'auto' }}
+                    >
+                      🧵 Operatör Molası
+                    </button>
                 </div>
                 <p style={{ marginTop: '20px', fontSize: '14px', color: '#999', textAlign: 'center' }}>
                   ⚠️ Bu popup sayfa yenilense bile kapanmaz
@@ -1773,27 +1802,6 @@ const WorkerInterface: React.FC = () => {
             ))}
           </div>
         </div>
-
-        {/* Adım 5b: Makine Yeniden Başladı - Arıza Bitişi */}
-        {step === 'machine-restarted' && (
-          <div className="stop-reasons mandatory-popup restart-popup">
-            <h2>✅ Makine Tekrar Başladı!</h2>
-            <p style={{ color: '#51cf66', fontWeight: 'bold' }}>
-              ✅ {machines.find(m => m.id === selectedMachineId)?.name} tekrar çalışmaya başladı!
-            </p>
-            <p>Duruş süresi otomatik olarak kaydedildi.</p>
-            
-            <div className="reason-buttons">
-              <button 
-                className="reason-btn restart-confirm" 
-                onClick={handleMachineRestartConfirm}
-                style={{ backgroundColor: '#51cf66' }}
-              >
-                ✅ Tamam, Devam Et
-              </button>
-            </div>
-          </div>
-        )}
 
         {/* Adım 6: Üretim Miktarı Girişi */}
         {step === 'production-input' && (

@@ -18,7 +18,7 @@ namespace ProductivityAPI.Models
         
         public DateTime? ClockOutTime { get; set; } // Akşam çıkış zamanı (null = hala içeride)
         
-        public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+        public DateTime CreatedAt { get; set; } = DateTime.Now;
         
         // Navigation property
         public virtual Employee Employee { get; set; } = null!;

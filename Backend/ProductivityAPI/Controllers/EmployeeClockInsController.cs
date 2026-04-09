@@ -26,7 +26,7 @@ namespace ProductivityAPI.Controllers
         {
             try
             {
-                var today = DateTime.UtcNow.Date;
+                var today = DateTime.Now.Date;
                 var activeClockIns = await _db.EmployeeClockIns
                     .Include(ec => ec.Employee)
                     .Where(ec => ec.ClockOutTime == null && ec.ClockInTime >= today)
@@ -77,7 +77,7 @@ namespace ProductivityAPI.Controllers
                     return NotFound(new { error = "Sicil numarası veya şifre hatalı" });
 
                 // Bugün zaten Clock In yapmış mı kontrol et
-                var today = DateTime.UtcNow.Date;
+                var today = DateTime.Now.Date;
                 var existingClockIn = await _db.EmployeeClockIns
                     .Where(ec => ec.EmployeeId == employee.Id && 
                                  ec.ClockInTime >= today && 
@@ -93,8 +93,8 @@ namespace ProductivityAPI.Controllers
                 var clockIn = new EmployeeClockIn
                 {
                     EmployeeId = employee.Id,
-                    ClockInTime = DateTime.UtcNow,
-                    CreatedAt = DateTime.UtcNow
+                    ClockInTime = DateTime.Now,
+                    CreatedAt = DateTime.Now
                 };
 
                 _db.EmployeeClockIns.Add(clockIn);
@@ -119,7 +119,7 @@ namespace ProductivityAPI.Controllers
         {
             try
             {
-                var today = DateTime.UtcNow.Date;
+                var today = DateTime.Now.Date;
                 var clockIn = await _db.EmployeeClockIns
                     .Include(ec => ec.Employee)
                     .Where(ec => ec.EmployeeId == request.EmployeeId && 
@@ -130,7 +130,7 @@ namespace ProductivityAPI.Controllers
                 if (clockIn == null)
                     return NotFound(new { error = "Aktif ClockIn bulunamadı" });
 
-                clockIn.ClockOutTime = DateTime.UtcNow;
+                clockIn.ClockOutTime = DateTime.Now;
                 _db.EmployeeClockIns.Update(clockIn);
                 await _db.SaveChangesAsync();
 

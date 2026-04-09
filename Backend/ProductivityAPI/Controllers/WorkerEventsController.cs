@@ -44,41 +44,28 @@ namespace ProductivityAPI.Controllers
                     return BadRequest("Çalışanın aktif iş oturumu bulunamadı");
                 }
 
-                // Aynı tipte açık olay var mı kontrol et
-                var existingEvent = await _context.WorkerEvents
-                    .FirstOrDefaultAsync(we => we.EmployeeId == request.EmployeeId && 
-                                             we.EventType == request.EventType && 
-                                             we.EndTime == null);
-
-                if (existingEvent != null)
-                {
-                    return BadRequest("Bu tipte zaten açık bir olay var");
-                }
-
-                // ÖNEMLİ: WorkSession'ı kapat (her durumda, statü ne olursa olsun)
-                // Çalışan molaya çıktı → çalışma durdu
-                var now = DateTime.Now;
-                activeSession.EndTime = now;
-                activeSession.DurationHours = (now - activeSession.StartTime).TotalHours;
-                activeSession.EndReason = request.Reason;
+                // Aktif WorkSession'ı kapat
+                activeSession.EndTime = DateTime.Now;
                 activeSession.IsActive = false;
+                activeSession.EndReason = "Mesai donduruldu (manuel)";
+                activeSession.DurationHours = (activeSession.EndTime.Value - activeSession.StartTime).TotalHours; 
                 _context.WorkSessions.Update(activeSession);
-                
 
+                // Yeni WorkerEvent oluştur
                 var workerEvent = new WorkerEvent
                 {
                     EmployeeId = request.EmployeeId,
-                    WorkSessionId = activeSession.Id, // WorkSessionId ekle
+                    WorkSessionId = activeSession.Id,
                     EventType = request.EventType,
                     StartTime = DateTime.Now,
                     Description = request.Description,
-                    Reason = request.Reason // Reason ekle
+                    Reason = request.Reason
                 };
-
                 _context.WorkerEvents.Add(workerEvent);
+
                 await _context.SaveChangesAsync();
 
-                return Ok(new { message = "Çalışan olayı başlatıldı", eventId = workerEvent.Id });
+                return Ok(new { message = "Mesai donduruldu ve WorkerEvent başlatıldı", workerEventId = workerEvent.Id });
             }
             catch (Exception ex)
             {

@@ -6,7 +6,7 @@ namespace ProductivityAPI.Models
     {
         TopluMola = 1,      // Verimliliği etkilemez
         KişiselMola = 2,    // Verimliliği etkiler
-        MakineArızası = 3,  // Verimliliği etkilemez
+        MakineDuruşu = 3,   // Verimliliği etkilemez
         İhtiyaçMolası = 4,  // Verimliliği etkiler
     }
 

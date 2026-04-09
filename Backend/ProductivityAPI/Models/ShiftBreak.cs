@@ -21,7 +21,7 @@ namespace ProductivityAPI.Models
         
         public bool IsActive { get; set; } = true;
         
-        public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+        public DateTime CreatedAt { get; set; } = DateTime.Now;
         
         // Navigation property
         public virtual Shift Shift { get; set; } = null!;

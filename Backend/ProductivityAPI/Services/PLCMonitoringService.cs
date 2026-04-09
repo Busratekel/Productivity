@@ -30,10 +30,14 @@ namespace ProductivityAPI.Services
             _hubContext = hubContext;
         }
 
-        public async Task HandleMachineEventAsync(int machineId, bool isRunning)
+        // plcService parametreli yeni versiyon
+        private async Task HandleMachineEventAsyncWithPlc(ProductivityDbContext db, PLCService plcService, int machineId, bool isRunning)
         {
-            using var scope = _serviceProvider.CreateScope();
-            var db = scope.ServiceProvider.GetRequiredService<ProductivityDbContext>();
+            if (await plcService.IsMachineLockedAsync(machineId) && isRunning)
+            {
+                _logger.LogWarning($"[ANOMALY] Makine {machineId} kitliyken PLC'den isRunning/statü 1 sinyali geldi! Bu donanım/PLC tarafında bir hata olabilir.");
+                // İstersen burada alarm, popup veya başka bir aksiyon da tetikleyebilirsin.
+            }
             var now = DateTime.Now;
             // Makinenin mevcut ve önceki durumunu bulmak için _previousStates kullanılabilir
             // 1. Makine çalışıyorken sinyal giderse (Aktif->Durdu): session kapat, event aç
@@ -48,38 +52,35 @@ namespace ProductivityAPI.Services
             // 1. Statü 1 (Aktif) session varken sinyal giderse: Önce Aktif session kapanır, sonra event açılır, yeni session açılmaz!
             if (openSession != null && openSession.Status == MachineSessionStatus.Aktif && !isRunning)
             {
-                // Önce session'ı kapat
+                // Önce MachineSession'ı kapat
                 openSession.EndTime = now;
                 openSession.IsActive = false;
                 openSession.EndReason = "Makine durdu (Aktif session kapandı, event açılacak)";
                 db.MachineSessions.Update(openSession);
                 await db.SaveChangesAsync();
-
-                // --- Aktif WorkSession'ları kapat ve WorkerEvent aç ---
-                var openWorkSessions = await db.WorkSessions
-                    .Where(ws => ws.MachineId == machineId && ws.EndTime == null && ws.Status == WorkSessionStatus.Aktif)
+                // Makine durdu: aktif WorkSession'ları kapat, WorkerEvent (MakineDuruşu) oluştur
+                var activeWorkSessions = await db.WorkSessions
+                    .Where(ws => ws.MachineId == machineId && ws.IsActive && ws.EndTime == null && ws.Status == WorkSessionStatus.Aktif)
                     .ToListAsync();
-                foreach (var ws in openWorkSessions)
+                foreach (var ws in activeWorkSessions)
                 {
                     ws.EndTime = now;
                     ws.IsActive = false;
-                    ws.EndReason = "Makine durdu (Makine kaynaklı)";
-                    ws.Status = WorkSessionStatus.Aktif;
+                    ws.EndReason = "Makine durdu (MakineDuruşu)";
                     db.WorkSessions.Update(ws);
-
-                    // WorkerEvent oluştur
                     var workerEvent = new WorkerEvent
                     {
                         EmployeeId = ws.EmployeeId,
                         WorkSessionId = ws.Id,
+                        EventType = WorkerEventType.MakineDuruşu,
                         StartTime = now,
-                        Reason = "Makine Duruşu",
-                        Description = "Makine kaynaklı duruş",
+                        Description = "Makine durdu, çalışan beklemede.",
+                        Reason = "Makine Durdu"
                     };
                     db.WorkerEvents.Add(workerEvent);
+                    Console.WriteLine($"[WORKER EVENT] Çalışan {ws.EmployeeId} için MakineDuruşu event açıldı.");
                 }
                 await db.SaveChangesAsync();
-
                 // Sonra event aç (eğer açık event yoksa) ve sadece planlı, schedule ve vardiya uygunsa
                 if (openEvent == null && nowInSchedule)
                 {
@@ -93,7 +94,7 @@ namespace ProductivityAPI.Services
                     };
                     db.MachineEvents.Add(ev);
                     await db.SaveChangesAsync();
-                    Console.WriteLine($"[EVENT] Makine {machineId} için tanımsız event açıldı (60 sn kuralı başlatıldı)");
+                    Console.WriteLine($"[EVENT] Makine {machineId} için Tanımsız duruş event açıldı (60 sn kuralı başlatıldı)");
                 }
                 // Popup hemen tetiklenmez, 1 dk beklenir. (Aşağıda kontrol edilecek)
                 return;
@@ -104,26 +105,37 @@ namespace ProductivityAPI.Services
             {
                 if (openEvent != null)
                 {
-                    // --- KİLİT KONTROLÜ: Event açık ve reason boşsa session açılmaz ---
-                    if (string.IsNullOrWhiteSpace(openEvent.Reason))
-                    {
-                        Console.WriteLine($"[KİLİT] Makine {machineId} için event açık ve sebep seçilmemiş. Session açılmaz.");
-                        return;
-                    }
                     var eventDuration = (now - openEvent.StartTime).TotalSeconds;
                     if (eventDuration < 60)
                     {
+                        Console.WriteLine($"[DEBUG] eventDuration={eventDuration}, openEvent.Id={openEvent.Id}, StartTime={openEvent.StartTime:HH:mm:ss}, now={now:HH:mm:ss}");
                         // 1 dk dolmadan sinyal gelirse event otomatik kapanır, popup açılmaz
                         openEvent.EndTime = now;
                         openEvent.Description = "<1dk kısa duruş, popup açılmadı";
                         openEvent.EventType = MachineEventType.Tanımsız;
+                        openEvent.Reason = "Tanımsız Duruş";
                         db.MachineEvents.Update(openEvent);
-                        await db.SaveChangesAsync();
                         Console.WriteLine($"[AUTO CLOSE] Makine {machineId} için event <60sn sürdü, popup açılmadı, event otomatik kapandı");
+                        // 2. WorkerEvent'leri kapat
+                        var openWorkerEvents = await db.WorkerEvents
+                            .Where(we => we.EndTime == null && we.EventType == WorkerEventType.MakineDuruşu)
+                            .Join(db.WorkSessions,
+                                we => we.WorkSessionId,
+                                ws => ws.Id,
+                                (we, ws) => new { WorkerEvent = we, WorkSession = ws })
+                            .Where(x => x.WorkSession.MachineId == machineId)
+                            .ToListAsync();
+                        var employeeIds = new List<int>();
+                        foreach (var x in openWorkerEvents)
+                        {
+                            x.WorkerEvent.EndTime = now;
+                            db.WorkerEvents.Update(x.WorkerEvent);
+                            employeeIds.Add(x.WorkSession.EmployeeId);
+                            Console.WriteLine($"[AUTO WORKEREVENT] Çalışan {x.WorkSession.EmployeeId} için makine {machineId} tekrar çalıştı, WorkerEvent kapatıldı.");
+                        }
+                        await db.SaveChangesAsync();
+                        Console.WriteLine($"[DEBUG] SaveChanges sonrası: openEvent.Id={openEvent.Id}, EndTime={openEvent.EndTime:HH:mm:ss}");
                         await _hubContext.Clients.All.SendAsync("MachineEventEnded", openEvent.Id, machineId, openEvent.EventType.ToString(), openEvent.EndTime);
-                        // --- PLC KİLİDİNİ KALDIR ---
-                        var plcService = scope.ServiceProvider.GetRequiredService<PLCService>();
-                        await plcService.UnlockMachineAsync(machineId);
                         // Event kapandıktan sonra yeni session açılır
                         var anyOpenSession = await db.MachineSessions.AnyAsync(ms => ms.MachineId == machineId && ms.EndTime == null);
                         if (!anyOpenSession) {
@@ -135,12 +147,20 @@ namespace ProductivityAPI.Services
                                 Status = MachineSessionStatus.Aktif
                             };
                             db.MachineSessions.Add(session);
-                            await db.SaveChangesAsync();
                         }
                         return;
                     }
+                    
                     else
                     {
+                        // --- KİLİT KONTROLÜ: Event açık ve reason boşsa session açılmaz ---
+                    if (string.IsNullOrWhiteSpace(openEvent.Reason))
+                    {
+                        Console.WriteLine($"[KİLİT] Makine {machineId} için event açık ve sebep seçilmemiş. Session açılmaz. Makine kilitli kalacak.");
+                        // Makineyi kilitli tut (role/fault bit = 0)
+                        await plcService.LockMachineAsync(machineId);
+                        return;
+                    }
                         // 1 dk dolduysa ve event hâlâ açık, popup tetiklenir, event hemen kapanır, sonra yeni session açılır
                         await _hubContext.Clients.All.SendAsync("MachineEventStarted", openEvent.Id, machineId, openEvent.EventType.ToString(), openEvent.StartTime);
                         Console.WriteLine($"[POPUP] Makine {machineId} için event 1 dk doldu, popup tetiklendi, sebep bekleniyor.");
@@ -148,10 +168,26 @@ namespace ProductivityAPI.Services
                         openEvent.EndTime = now;
                         openEvent.Description = ">=1dk duruş, popup açıldı, event kapandı";
                         db.MachineEvents.Update(openEvent);
+                        // 2. WorkerEvent'leri kapat
+                        var openWorkerEvents = await db.WorkerEvents
+                            .Where(we => we.EndTime == null && we.EventType == WorkerEventType.MakineDuruşu)
+                            .Join(db.WorkSessions,
+                                we => we.WorkSessionId,
+                                ws => ws.Id,
+                                (we, ws) => new { WorkerEvent = we, WorkSession = ws })
+                            .Where(x => x.WorkSession.MachineId == machineId)
+                            .ToListAsync();
+                        var employeeIds = new List<int>();
+                        foreach (var x in openWorkerEvents)
+                        {
+                            x.WorkerEvent.EndTime = now;
+                            db.WorkerEvents.Update(x.WorkerEvent);
+                            employeeIds.Add(x.WorkSession.EmployeeId);
+                            Console.WriteLine($"[AUTO WORKEREVENT] Çalışan {x.WorkSession.EmployeeId} için makine {machineId} tekrar çalıştı, WorkerEvent kapatıldı.");
+                        }
                         await db.SaveChangesAsync();
                         await _hubContext.Clients.All.SendAsync("MachineEventEnded", openEvent.Id, machineId, openEvent.EventType.ToString(), openEvent.EndTime);
-                        // --- PLC KİLİDİNİ KALDIR ---
-                        var plcService = scope.ServiceProvider.GetRequiredService<PLCService>();
+                        // Makineyi aç (role/fault bit = 1)
                         await plcService.UnlockMachineAsync(machineId);
                         // Event kapandıktan sonra yeni session açılır
                         var anyOpenSession = await db.MachineSessions.AnyAsync(ms => ms.MachineId == machineId && ms.EndTime == null);
@@ -164,8 +200,22 @@ namespace ProductivityAPI.Services
                                 Status = MachineSessionStatus.Aktif
                             };
                             db.MachineSessions.Add(session);
-                            await db.SaveChangesAsync();
                         }
+                        // 4. Yeni WorkSession aç (her çalışan için)
+                        foreach (var empId in employeeIds.Distinct())
+                        {
+                            var newWs = new WorkSession
+                            {
+                                EmployeeId = empId,
+                                MachineId = machineId,
+                                StartTime = now,
+                                IsActive = true,
+                                Status = WorkSessionStatus.Aktif
+                            };
+                            db.WorkSessions.Add(newWs);
+                            Console.WriteLine($"[AUTO WORKSESSION] Çalışan {empId} için makine {machineId} tekrar çalıştı, yeni WorkSession başlatıldı.");
+                        }
+                        await db.SaveChangesAsync();
                         return;
                     }
                 }
@@ -180,56 +230,71 @@ namespace ProductivityAPI.Services
                         Status = MachineSessionStatus.Aktif
                     };
                     db.MachineSessions.Add(session);
-                    await db.SaveChangesAsync();
                 }
+                await db.SaveChangesAsync();
                 return;
             }
             // 3. Statü 0'dan 1'e geçişte sadece session açılır, event açılmaz
             if (openSession != null && openSession.Status == MachineSessionStatus.MakineBaşlatılmadı && isRunning)
             {
-                // Statü 0 session varsa kapat
-                if (openSession != null && openSession.Status == MachineSessionStatus.MakineBaşlatılmadı)
-                {
-                    openSession.EndTime = now;
-                    openSession.IsActive = false;
-                    openSession.EndReason = "Makine çalışmaya başladı (statü 0'dan 1'e geçiş)";
-                    db.MachineSessions.Update(openSession);
-                    await db.SaveChangesAsync();
-                }
+                // Statü 0 MachineSession'ı kapat
+                openSession.EndTime = now;
+                openSession.IsActive = false;
+                openSession.EndReason = "Makine çalışmaya başladı (statü 0'dan 1'e geçiş)";
+                db.MachineSessions.Update(openSession);
 
-                // --- WorkSession statü 0'dan 1'e geçiş ---
-                var openWorkSessions = await db.WorkSessions
-                    .Where(ws => ws.MachineId == machineId && ws.EndTime == null && ws.Status == WorkSessionStatus.MakineBaşlatılmadı)
+                 // Statü 0 WorkSession'ları kapat
+                var statu0WorkSessions = await db.WorkSessions
+                    .Where(ws => ws.MachineId == machineId && ws.Status == WorkSessionStatus.MakineBaşlatılmadı && ws.IsActive && ws.EndTime == null)
                     .ToListAsync();
-                foreach (var ws in openWorkSessions)
+                foreach (var ws in statu0WorkSessions)
                 {
                     ws.EndTime = now;
                     ws.IsActive = false;
                     ws.EndReason = "Makine çalışmaya başladı (statü 0'dan 1'e geçiş)";
-                    ws.Status = WorkSessionStatus.Aktif;
                     db.WorkSessions.Update(ws);
                 }
-                // Her çalışan için yeni Aktif WorkSession aç
-                foreach (var ws in openWorkSessions)
+
+                // --- Statü 0'dan 1'e geçişte açık WorkerEvent'leri de kapat ve yeni WorkSession aç ---
+                var openWorkerEvents = await db.WorkerEvents
+                    .Where(we => we.EndTime == null && we.EventType == WorkerEventType.MakineDuruşu)
+                    .Join(db.WorkSessions,
+                        we => we.WorkSessionId,
+                        ws => ws.Id,
+                        (we, ws) => new { WorkerEvent = we, WorkSession = ws })
+                    .Where(x => x.WorkSession.MachineId == machineId)
+                    .ToListAsync();
+                var employees = statu0WorkSessions.Select(ws => ws.EmployeeId).ToList();
+                foreach (var x in openWorkerEvents)
                 {
+                    x.WorkerEvent.EndTime = now;
+                    db.WorkerEvents.Update(x.WorkerEvent);
+                    // Eğer çalışan statü0 listesinde yoksa, yine de yeni WorkSession aç
+                    if (!employees.Contains(x.WorkSession.EmployeeId))
+                        employees.Add(x.WorkSession.EmployeeId);
+                }
+
+                // Her çalışan için yeni aktif WorkSession aç
+                foreach (var empId in employees.Distinct())
+                {
+                    var workType = statu0WorkSessions.FirstOrDefault(ws => ws.EmployeeId == empId)?.WorkType;
                     var newWs = new WorkSession
                     {
-                        EmployeeId = ws.EmployeeId,
-                        MachineId = ws.MachineId,
+                        EmployeeId = empId,
+                        MachineId = machineId,
                         StartTime = now,
                         IsActive = true,
                         Status = WorkSessionStatus.Aktif,
-                        WorkType = ws.WorkType,
-                        ProductName = ws.ProductName,
-                        PackagingType = ws.PackagingType,
-                        ProductionOrderId = ws.ProductionOrderId
+                        WorkType = workType
                     };
                     db.WorkSessions.Add(newWs);
+                    Console.WriteLine($"[SESSION] Statü0->1: Makine {machineId} için çalışan {empId} adına yeni aktif WorkSession açıldı.");
                 }
-                await db.SaveChangesAsync();
-                // Statü 1 session yoksa aç
+
+                // Yeni aktif MachineSession aç
                 var anyOpenSession = await db.MachineSessions.AnyAsync(ms => ms.MachineId == machineId && ms.EndTime == null);
-                if (!anyOpenSession) {
+                if (!anyOpenSession)
+                {
                     var session = new MachineSession
                     {
                         MachineId = machineId,
@@ -238,8 +303,8 @@ namespace ProductivityAPI.Services
                         Status = MachineSessionStatus.Aktif
                     };
                     db.MachineSessions.Add(session);
-                    await db.SaveChangesAsync();
                 }
+                await db.SaveChangesAsync();
                 Console.WriteLine($"[SESSION] Makine {machineId} için statü 1 (Aktif) session açıldı: {now:yyyy-MM-dd HH:mm:ss}");
                 return;
             }
@@ -337,7 +402,7 @@ namespace ProductivityAPI.Services
                                 ev.EndTime = now;
                                 db.WorkerEvents.Update(ev);
                             }
-                            await db.SaveChangesAsync();
+                            // SaveChanges burada yapılmıyor, döngü sonunda yapılacak
                             Console.WriteLine($"[PLAN BITTI] Makine {machine.Id} için tüm session ve event'lar kapatıldı.");
                             continue;
                         }
@@ -370,7 +435,7 @@ namespace ProductivityAPI.Services
                                         Status = MachineSessionStatus.MakineBaşlatılmadı
                                     };
                                     db.MachineSessions.Add(session);
-                                    await db.SaveChangesAsync();
+                                    // SaveChanges burada yapılmıyor, döngü sonunda yapılacak
                                     Console.WriteLine($"[STATU0] Makine {machine.Id} için statü 0 session açıldı (MakineBaşlatılmadı, 2 dk)");
                                     _noSignalSince.Remove(machine.Id);
                                 }
@@ -386,16 +451,6 @@ namespace ProductivityAPI.Services
                             if (_noSignalSince.ContainsKey(machine.Id))
                                 _noSignalSince.Remove(machine.Id);
 
-                            // Eğer statü 0 session açıksa kapat
-                            if (openSession != null && openSession.Status == MachineSessionStatus.MakineBaşlatılmadı)
-                            {
-                                openSession.EndTime = now;
-                                openSession.IsActive = false;
-                                openSession.EndReason = "Makine çalışmaya başladı (statü 0'dan 1'e geçiş)";
-                                db.MachineSessions.Update(openSession);
-                                await db.SaveChangesAsync();
-                                openSession = null;
-                            }
                             // Eğer açık session yoksa statü 1 aç
                             if (openSession == null && openEvent == null)
                             {
@@ -407,9 +462,9 @@ namespace ProductivityAPI.Services
                                     Status = MachineSessionStatus.Aktif
                                 };
                                 db.MachineSessions.Add(session);
-                                await db.SaveChangesAsync();
-                                Console.WriteLine($"[STATU1] Makine {machine.Id} için statü 1 session açıldı (Makine çalışıyor)");
                             }
+                            // Makine çalışıyorsa her döngüde logla
+                            Console.WriteLine($"[STATU1] Makine {machine.Id} için statü 1 session açıldı (Makine çalışıyor)");
                         }
                         else
                         {
@@ -425,7 +480,7 @@ namespace ProductivityAPI.Services
                         var previousState = _previousStates[machine.Id];
                         if (previousState != isRunning)
                         {
-                            await HandleMachineEventAsync(machine.Id, isRunning);
+                            await HandleMachineEventAsyncWithPlc(db, plcService, machine.Id, isRunning);
                             _previousStates[machine.Id] = isRunning;
                         }
                         // Popup tetikleme: event açıldıktan 60 sn geçerse ve reason boşsa tetikle
@@ -440,6 +495,8 @@ namespace ProductivityAPI.Services
                             }
                         }
                     }
+                    // Tüm makineler için işlemler bitti, şimdi SaveChanges
+                    await db.SaveChangesAsync();
                 }
                 await Task.Delay(2000, stoppingToken);
             }

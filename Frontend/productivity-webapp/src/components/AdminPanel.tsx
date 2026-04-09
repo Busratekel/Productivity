@@ -3479,6 +3479,8 @@ const AdminPanel: React.FC = () => {
               <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#16a34a', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Etkin Çalışma:</b> Makinenin üretimde aktif olarak çalıştığı süre.</li>
               <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#ef4444', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Makine Arızası:</b> Makinede arıza nedeniyle gerçekleşen duruş süresi.</li>
               <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#b72dc9', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>İplik Değişimi:</b> İplik değiştirme işlemi nedeniyle makinenin durduğu süre.</li>
+              <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#2d6ec9', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Operatör Molası:</b> Operatörün mola verdiği süre.</li>
+              <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#0a020b', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Üretim Planı Değişikliği:</b> Üretim panı değiştirme işlemi nedeniyle makinenin durduğu süre.</li>
               <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#fbbf24', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Tanımsız Duruş:</b> Nedeni belirlenemeyen veya sisteme girilmemiş duruşlar.</li>
               <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#5e094b', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Makine Başlatılmadı:</b> Vardiya başında makinenin hiç başlatılmadığı süre.</li>
             </ul>
@@ -3531,6 +3533,8 @@ const AdminPanel: React.FC = () => {
                 };
                 const arizaHours = sumByReason('Makine Arızası');
                 const iplikHours = sumByReason('İplik Değişimi');
+                const operatorBreakHours = sumByReason('Operatör Molası');
+                const uretimPlaniDegisikligiHours = sumByReason('Üretim Planı Değişikliği');
                 const tanimsizHours = sumByReason('Tanımsız Duruş');
                 const breakdownTotal = arizaHours + iplikHours + tanimsizHours;
                 const avgEffPercent = list.length ? (list.reduce((a:number,c:any)=> a + Number(c.efficiencyPercent||0), 0) / list.length) : 0;
@@ -3560,6 +3564,8 @@ const AdminPanel: React.FC = () => {
                   'Makine Arızası': '#ef4444',
                   'İplik Değişimi': '#b72dc9',
                   'Tanımsız Duruş': '#fbbf24',
+                  'Operatör Molası': '#2d6ec9',
+                  'Üretim Planı Değişikliği': '#0a020b',
                   'Makine Başlatılmadı': '#5e094b',
                   'Etkin Çalışma': '#16a34a',
                   'Boş Süre (Vardiya)': '#94a3b8',
@@ -3587,6 +3593,16 @@ const AdminPanel: React.FC = () => {
                     color: reasonColors[norm('İplik Değişimi')],
                     label: 'İplik Değişimi',
                     value: Math.max(0, Math.round(iplikHours * 60)),
+                  },
+                  {
+                    color: reasonColors[norm('Operatör Molası')],
+                    label: 'Operatör Molası',
+                    value: Math.max(0, Math.round(operatorBreakHours * 60)),
+                  },
+                  {
+                    color: reasonColors[norm('Üretim Planı Değişikliği')],
+                    label: 'Üretim Planı Değişikliği',
+                    value: Math.max(0, Math.round(uretimPlaniDegisikligiHours * 60)),
                   },
                   {
                     color: reasonColors[norm('Tanımsız Duruş')],

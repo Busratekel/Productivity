@@ -117,7 +117,7 @@ namespace ProductivityAPI.Controllers
             // VARDİYA SAATİ KONTROLÜ EKLENDİ (değişken çakışmasını önlemek için now -> nowShiftCheck)
             var nowShiftCheck = DateTime.Now;
             var activeShift = await _context.Shifts.FirstOrDefaultAsync(s => s.IsActive && nowShiftCheck.Date >= s.StartDate && nowShiftCheck.Date <= s.EndDate);
-            if (!ProductivityAPI.Services.ShiftHelper.IsInShift(nowShiftCheck, activeShift))
+            if (!ShiftHelper.IsInShift(nowShiftCheck, activeShift))
             {
                 return BadRequest("Şu anda vardiya saatleri dışında. Session açılamaz.");
             }
@@ -209,26 +209,28 @@ namespace ProductivityAPI.Controllers
                         await _hubContext.Clients.All.SendAsync("WorkSessionStarted", workSessionInactive.Id, request.EmployeeId, request.WorkType);
                         return CreatedAtAction("GetWorkSession", new { id = workSessionInactive.Id }, workSessionInactive);
                     }
-
-                    // Eğer sinyal varsa statü 1 session açılır
-                    var workSessionActive = new WorkSession
+                    else
                     {
-                        EmployeeId = request.EmployeeId,
-                        MachineId = request.MachineId,
-                        TailoringStationId = request.TailoringStationId,
-                        PackagingStationId = request.PackagingStationId,
-                        WorkType = request.WorkType,
-                        ProductName = productNameToSet,
-                        PackagingType = request.PackagingType,
-                        ProductionOrderId = request.ProductionOrderId,
-                        StartTime = DateTime.Now,
-                        IsActive = true,
-                        Status = WorkSessionStatus.Aktif
-                    };
-                    _context.WorkSessions.Add(workSessionActive);
-                    await _context.SaveChangesAsync();
-                    await _hubContext.Clients.All.SendAsync("WorkSessionStarted", workSessionActive.Id, request.EmployeeId, request.WorkType);
-                    return CreatedAtAction("GetWorkSession", new { id = workSessionActive.Id }, workSessionActive);
+                        // Eğer sinyal varsa statü 1 session açılır
+                        var workSessionActive = new WorkSession
+                        {
+                            EmployeeId = request.EmployeeId,
+                            MachineId = request.MachineId,
+                            TailoringStationId = request.TailoringStationId,
+                            PackagingStationId = request.PackagingStationId,
+                            WorkType = request.WorkType,
+                            ProductName = productNameToSet,
+                            PackagingType = request.PackagingType,
+                            ProductionOrderId = request.ProductionOrderId,
+                            StartTime = DateTime.Now,
+                            IsActive = true,
+                            Status = WorkSessionStatus.Aktif
+                        };
+                        _context.WorkSessions.Add(workSessionActive);
+                        await _context.SaveChangesAsync();
+                        await _hubContext.Clients.All.SendAsync("WorkSessionStarted", workSessionActive.Id, request.EmployeeId, request.WorkType);
+                        return CreatedAtAction("GetWorkSession", new { id = workSessionActive.Id }, workSessionActive);
+                    }
         }
         // POST: api/worksessions/end
         [HttpPost("end")]

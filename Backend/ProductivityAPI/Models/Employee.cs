@@ -19,7 +19,7 @@ namespace ProductivityAPI.Models
         public bool IsActive { get; set; } = true;
         [MaxLength(200)]
         public string? Password { get; set; }
-        public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+        public DateTime CreatedAt { get; set; } = DateTime.Now;
         
         // Navigation properties
         [JsonIgnore]

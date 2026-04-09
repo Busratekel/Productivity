@@ -11,7 +11,9 @@ namespace ProductivityAPI.Models
         // TopluMola = 1,   // KALDIRILDI: Toplu mola artık kullanılmıyor
         Arıza = 2,          // Makine arızası
         İplikDeğişimi = 3,  // İplik değişimi
-        Tanımsız = 5,        // <1dk duruşlar (sebep seçilmeden başlatılan)
+        UretimPlaniDegisikligi = 4, // Verimliliği etkilemez
+        OperatorMolasi = 5,         // Verimliliği etkilemez
+        Tanımsız = 6,        // <1dk duruşlar (sebep seçilmeden başlatılan)
     }
 
     public class MachineEvent

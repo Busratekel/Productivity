@@ -183,6 +183,10 @@ namespace ProductivityAPI.Controllers
                 foreach (var session in mSessions)
                 {
                     if (session.Status != MachineSessionStatus.Aktif) continue;
+                    var relatedEvent = mEvents.FirstOrDefault(e => e.StartTime <= session.EndTime && e.EndTime >= session.StartTime);
+                    if (relatedEvent != null &&
+                        (relatedEvent.EventType == MachineEventType.UretimPlaniDegisikligi || relatedEvent.EventType == MachineEventType.OperatorMolasi))
+                        continue; // Bu session'ı atla, verimlilik hesabına dahil etme
                     var sStart = session.StartTime;
                     var sEnd = session.EndTime ?? DateTime.Now;
                     double duration = 0;
@@ -292,6 +296,8 @@ namespace ProductivityAPI.Controllers
                         {
                             MachineEventType.Arıza => "Makine Arızası",
                             MachineEventType.İplikDeğişimi => "İplik Değişimi",
+                            MachineEventType.OperatorMolasi => "Operatör Molası",
+                            MachineEventType.UretimPlaniDegisikligi => "Üretim Planı Değişikliği",
                             MachineEventType.Tanımsız => "Tanımsız Duruş",
                             _ => "Bilinmeyen"
                         };

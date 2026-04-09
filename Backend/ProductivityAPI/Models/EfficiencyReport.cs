@@ -35,7 +35,7 @@ namespace ProductivityAPI.Models
         
         public double PureEfficiency { get; set; } // Saf verimlilik (%)
         
-        public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+        public DateTime CreatedAt { get; set; } = DateTime.Now;
         
         // Navigation properties
         public virtual Employee? Employee { get; set; }

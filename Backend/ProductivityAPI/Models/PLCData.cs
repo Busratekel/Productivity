@@ -26,7 +26,7 @@ namespace ProductivityAPI.Models
         [MaxLength(1000)]
         public string? RawData { get; set; } // JSON formatında ham veri
         
-        public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+        public DateTime CreatedAt { get; set; } = DateTime.Now;
         
         // Navigation properties
         public virtual Machine Machine { get; set; } = null!;

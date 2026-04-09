@@ -110,17 +110,6 @@ namespace ProductivityAPI.Controllers
 
             machineSession.ProductionCount = request.ProductionCount;
             _context.MachineSessions.Update(machineSession);
-
-            // PLC sinyali geldiğinde WorkSession.Status'u Aktif yap
-            var sessions = await _context.WorkSessions
-                .Where(ws => ws.MachineId == request.MachineId && ws.Status == WorkSessionStatus.MakineBaşlatılmadı && ws.EndTime == null)
-                .ToListAsync();
-            foreach (var ws in sessions)
-            {
-                ws.Status = WorkSessionStatus.Aktif;
-                _context.WorkSessions.Update(ws);
-            }
-
             await _context.SaveChangesAsync();
 
             return NoContent();
@@ -130,63 +119,8 @@ namespace ProductivityAPI.Controllers
         [HttpPost("close")]
         public async Task<IActionResult> CloseMachineSession([FromBody] CloseMachineSessionRequest request)
         {
-            var machineSession = await _context.MachineSessions
-                .FirstOrDefaultAsync(ms => ms.MachineId == request.MachineId && ms.EndTime == null);
-
-            var now = DateTime.Now;
-
-            // MachineSession varsa kapat
-            if (machineSession != null)
-            {
-                machineSession.EndTime = now;
-                machineSession.IsActive = false;
-                machineSession.EndReason = request.Reason ?? "Makine durdu";
-                _context.MachineSessions.Update(machineSession);
-                _logger.LogInformation($"🛑 MachineSession #{machineSession.Id} kapatıldı");
-            }
-
-            // ÖNEMLİ: MachineSession olmasa bile WorkSession'ları kapat!
-            // Çünkü makine durdu ve çalışanlar molaya çıkmalı
-            // NOT: IsActive kontrolü YOK - çünkü başka bir yer IsActive=false yapmış olabilir
-            // Sadece EndTime=null kontrolü yeterli (henüz kapatılmamış)
-            var activeSessions = await _context.WorkSessions
-                .Where(ws => ws.MachineId == request.MachineId && ws.EndTime == null)
-                .ToListAsync();
-
-            _logger.LogInformation($"🔍 DEBUG: Makine {request.MachineId} için {activeSessions.Count} açık session bulundu (IsActive kontrolü YOK)");
-
-            // ÖNCE WorkSession'ları kapat (SaveChanges ile kaydet)
-            foreach (var session in activeSessions)
-            {
-                session.EndTime = now;
-                session.DurationHours = (now - session.StartTime).TotalHours;
-                session.EndReason = request.Reason;
-                session.IsActive = false;
-                _context.WorkSessions.Update(session);
-                _logger.LogInformation($"🛑 Çalışan #{session.EmployeeId} - WorkSession kapatıldı (Sebep: {request.Reason})");
-            }
-            await _context.SaveChangesAsync();
-
-            // SONRA her çalışan için WorkerEvent oluştur (direkt ekle, API çağırmadan)
-            foreach (var session in activeSessions)
-            {
-                var workerEvent = new WorkerEvent
-                {
-                    EmployeeId = session.EmployeeId,
-                    WorkSessionId = session.Id,
-                    StartTime = now,
-                    Reason = $"Makine Durdu: {request.Reason}",
-                    CreatedAt = now
-                };
-                _context.WorkerEvents.Add(workerEvent);
-                _logger.LogInformation($"✅ Çalışan #{session.EmployeeId} - WorkerEvent oluşturuldu (Reason: {workerEvent.Reason})");
-            }
-            await _context.SaveChangesAsync();
-
-            var machineSessionInfo = machineSession != null ? $"MachineSession #{machineSession.Id} kapatıldı" : "MachineSession yoktu";
-            _logger.LogInformation($"🛑 Makine {request.MachineId} durdu - {machineSessionInfo} - {activeSessions.Count} çalışan etkilendi");
-
-            return NoContent();
+            // MachineSession ve event açma/kapama işlemleri kaldırıldı. Sadece PLCMonitoringService handle fonksiyonunda yapılacak.
+            return BadRequest("Session/event açma veya kapama işlemi bu endpoint üzerinden desteklenmiyor. Lütfen sistem yöneticisine başvurun.");
         }
     }
 
