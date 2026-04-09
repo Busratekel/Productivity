@@ -202,15 +202,22 @@ namespace ProductivityAPI.Services
                             db.MachineSessions.Add(session);
                         }
                         // 4. Yeni WorkSession aç (her çalışan için)
+                        var lastWorkSessions = new Dictionary<int, WorkSession>();
+                        foreach (var x in openWorkerEvents)
+                        {
+                            lastWorkSessions[x.WorkSession.EmployeeId] = x.WorkSession;
+                        }
                         foreach (var empId in employeeIds.Distinct())
                         {
+                            string workType = lastWorkSessions.ContainsKey(empId) ? lastWorkSessions[empId].WorkType ?? string.Empty : string.Empty;
                             var newWs = new WorkSession
                             {
                                 EmployeeId = empId,
                                 MachineId = machineId,
                                 StartTime = now,
                                 IsActive = true,
-                                Status = WorkSessionStatus.Aktif
+                                Status = WorkSessionStatus.Aktif,
+                                WorkType = workType
                             };
                             db.WorkSessions.Add(newWs);
                             Console.WriteLine($"[AUTO WORKSESSION] Çalışan {empId} için makine {machineId} tekrar çalıştı, yeni WorkSession başlatıldı.");
