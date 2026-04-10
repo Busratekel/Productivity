@@ -87,34 +87,34 @@ namespace ProductivityAPI.Controllers
             await _hubContext.Clients.All.SendAsync("MachineEventEnded", 
                 machineEvent.Id, request.MachineId, machineEvent.EventType.ToString(), machineEvent.EndTime);
 
-            // --- WorkerEvent'leri kapat ve yeni WorkSession aç ---
-            var openWorkerEvents = await _context.WorkerEvents
-                .Include(we => we.WorkSession)
-                .Where(we => we.WorkSession!.MachineId == request.MachineId && we.EndTime == null && we.EventType == WorkerEventType.MakineDuruşu)
-                .ToListAsync();
-            var employeeIds = new List<int>();
-            foreach (var x in openWorkerEvents)
-            {
-                x.EndTime = DateTime.Now;
-                _context.WorkerEvents.Update(x);
-                employeeIds.Add(x.WorkSession.EmployeeId);
-            }
-            await _context.SaveChangesAsync();
-            // Her çalışan için yeni WorkSession aç
-            foreach (var empId in employeeIds.Distinct())
-            {
-                var newWs = new WorkSession
-                {
-                    EmployeeId = empId,
-                    MachineId = request.MachineId,
-                    StartTime = DateTime.Now,
-                    IsActive = true,
-                    Status = WorkSessionStatus.Aktif
-                };
-                _context.WorkSessions.Add(newWs);
-            }
-            await _context.SaveChangesAsync();
-            return NoContent();
+            // // --- WorkerEvent'leri kapat ve yeni WorkSession aç ---
+            // var openWorkerEvents = await _context.WorkerEvents
+            //     .Include(we => we.WorkSession)
+            //     .Where(we => we.WorkSession!.MachineId == request.MachineId && we.EndTime == null && we.EventType == WorkerEventType.MakineDuruşu)
+            //     .ToListAsync();
+            // var employeeIds = new List<int>();
+            // foreach (var x in openWorkerEvents)
+            // {
+            //     x.EndTime = DateTime.Now;
+            //     _context.WorkerEvents.Update(x);
+            //     employeeIds.Add(x.WorkSession.EmployeeId);
+            // }
+            // await _context.SaveChangesAsync();
+            // // Her çalışan için yeni WorkSession aç
+            // foreach (var empId in employeeIds.Distinct())
+            // {
+            //     var newWs = new WorkSession
+            //     {
+            //         EmployeeId = empId,
+            //         MachineId = request.MachineId,
+            //         StartTime = DateTime.Now,
+            //         IsActive = true,
+            //         Status = WorkSessionStatus.Aktif
+            //     };
+            //     _context.WorkSessions.Add(newWs);
+            // }
+            // await _context.SaveChangesAsync();
+             return NoContent();
         }
 
         // GET: api/machineevents/5
@@ -176,35 +176,35 @@ namespace ProductivityAPI.Controllers
             // PLC kilidini kaldır
             await _plcService.UnlockMachineAsync(request.MachineId);
 
-            // --- WorkerEvent'leri kapat ve yeni WorkSession aç ---
-            var openWorkerEvents = await _context.WorkerEvents
-                .Include(we => we.WorkSession)
-                .Where(we => we.WorkSession!.MachineId == request.MachineId && we.EndTime == null && we.EventType == WorkerEventType.MakineDuruşu)
-                .ToListAsync();
-            var employeeIds = new List<int>();
-            foreach (var x in openWorkerEvents)
-            {
-                x.EndTime = DateTime.Now;
-                x.Reason = $"Makine Durdu: {request.Reason}";
-                _context.WorkerEvents.Update(x);
-                employeeIds.Add(x.WorkSession.EmployeeId);
-            }
-            await _context.SaveChangesAsync();
-            // Her çalışan için yeni WorkSession aç
-            foreach (var empId in employeeIds.Distinct())
-            {
-                var newWs = new WorkSession
-                {
-                    EmployeeId = empId,
-                    MachineId = request.MachineId,
-                    StartTime = DateTime.Now,
-                    IsActive = true,
-                    Status = WorkSessionStatus.Aktif
-                };
-                _context.WorkSessions.Add(newWs);
-            }
-            await _context.SaveChangesAsync();
-            return Ok(new { Message = $"MachineEvent kapatıldı, PLC kilidi kaldırıldı ve {employeeIds.Count} WorkerEvent kapatıldı ve yeni WorkSession açıldı: {request.Reason}" });
+            // // --- WorkerEvent'leri kapat ve yeni WorkSession aç ---
+            // var openWorkerEvents = await _context.WorkerEvents
+            //     .Include(we => we.WorkSession)
+            //     .Where(we => we.WorkSession!.MachineId == request.MachineId && we.EndTime == null && we.EventType == WorkerEventType.MakineDuruşu)
+            //     .ToListAsync();
+            // var employeeIds = new List<int>();
+            // foreach (var x in openWorkerEvents)
+            // {
+            //     x.EndTime = DateTime.Now;
+            //     x.Reason = $"Makine Durdu: {request.Reason}";
+            //     _context.WorkerEvents.Update(x);
+            //     employeeIds.Add(x.WorkSession.EmployeeId);
+            // }
+            // await _context.SaveChangesAsync();
+            // // Her çalışan için yeni WorkSession aç
+            // foreach (var empId in employeeIds.Distinct())
+            // {
+            //     var newWs = new WorkSession
+            //     {
+            //         EmployeeId = empId,
+            //         MachineId = request.MachineId,
+            //         StartTime = DateTime.Now,
+            //         IsActive = true,
+            //         Status = WorkSessionStatus.Aktif
+            //     };
+            //     _context.WorkSessions.Add(newWs);
+            // }
+            // await _context.SaveChangesAsync();
+            return Ok(new { Message = $"MachineEvent kapatıldı, PLC kilidi kaldırıldı ve  yeni WorkSession açıldı: {request.Reason}" });
         }
 
 
