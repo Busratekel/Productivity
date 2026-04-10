@@ -103,16 +103,7 @@ namespace ProductivityAPI.Services
             // 2. Event varken sinyal gelirse: event kapanmadan yeni session açılmaz!
             if (isRunning)
             {
-                // 3. Statü 0'dan 1'e geçişte sadece session açılır, event açılmaz
-                if (openSession != null && openSession.Status == MachineSessionStatus.MakineBaşlatılmadı && isRunning)
-                {
-                    // Statü 0 MachineSession'ı kapat
-                    openSession.EndTime = now;
-                    openSession.IsActive = false;
-                    openSession.EndReason = "Makine çalışmaya başladı (statü 0'dan 1'e geçiş)";
-                    db.MachineSessions.Update(openSession);
-
-                    // Statü 0 WorkSession'ları kapat
+                // Statü 0 WorkSession'ları kapat
                     var statu0WorkSessions = await db.WorkSessions
                         .Where(ws => ws.MachineId == machineId && ws.Status == WorkSessionStatus.MakineBaşlatılmadı && ws.IsActive && ws.EndTime == null)
                         .ToListAsync();
@@ -161,6 +152,14 @@ namespace ProductivityAPI.Services
                         Console.WriteLine($"[SESSION] Statü0->1: Makine {machineId} için çalışan {empId} adına yeni aktif WorkSession açıldı.");
                     }
                     await db.SaveChangesAsync();
+                // 3. Statü 0'dan 1'e geçişte sadece session açılır, event açılmaz
+                if (openSession != null && openSession.Status == MachineSessionStatus.MakineBaşlatılmadı && isRunning)
+                {
+                    // Statü 0 MachineSession'ı kapat
+                    openSession.EndTime = now;
+                    openSession.IsActive = false;
+                    openSession.EndReason = "Makine çalışmaya başladı (statü 0'dan 1'e geçiş)";
+                    db.MachineSessions.Update(openSession);
 
                     // Yeni aktif MachineSession aç
                     var anyOpenSession = await db.MachineSessions.AnyAsync(ms => ms.MachineId == machineId && ms.EndTime == null);
@@ -193,14 +192,6 @@ namespace ProductivityAPI.Services
                         db.MachineEvents.Update(openEvent);
                         Console.WriteLine($"[AUTO CLOSE] Makine {machineId} için event <60sn sürdü, popup açılmadı, event otomatik kapandı");
                         // 2. WorkerEvent'leri kapat
-                        var openWorkerEvents = await db.WorkerEvents
-                            .Where(we => we.EndTime == null && we.EventType == WorkerEventType.MakineDuruşu)
-                            .Join(db.WorkSessions,
-                                we => we.WorkSessionId,
-                                ws => ws.Id,
-                                (we, ws) => new { WorkerEvent = we, WorkSession = ws })
-                            .Where(x => x.WorkSession.MachineId == machineId)
-                            .ToListAsync();
                         var employeeIds = new List<int>();
                         foreach (var x in openWorkerEvents)
                         {
@@ -266,14 +257,6 @@ namespace ProductivityAPI.Services
                         openEvent.Description = ">=1dk duruş, popup açıldı, event kapandı";
                         db.MachineEvents.Update(openEvent);
                         // 2. WorkerEvent'leri kapat
-                        var openWorkerEvents = await db.WorkerEvents
-                            .Where(we => we.EndTime == null && we.EventType == WorkerEventType.MakineDuruşu)
-                            .Join(db.WorkSessions,
-                                we => we.WorkSessionId,
-                                ws => ws.Id,
-                                (we, ws) => new { WorkerEvent = we, WorkSession = ws })
-                            .Where(x => x.WorkSession.MachineId == machineId)
-                            .ToListAsync();
                         var employeeIds = new List<int>();
                         foreach (var x in openWorkerEvents)
                         {
