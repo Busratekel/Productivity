@@ -104,6 +104,7 @@ namespace ProductivityAPI.Controllers
 
                 var now = DateTime.Now;
                 workerEvent.EndTime = now;
+                workerEvent.Description = "Moladan dönüldü.";
                 if (!string.IsNullOrEmpty(request.Reason))
                 {
                     workerEvent.Reason = request.Reason;
