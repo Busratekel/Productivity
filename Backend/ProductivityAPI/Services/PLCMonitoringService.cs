@@ -192,14 +192,14 @@ namespace ProductivityAPI.Services
                         db.MachineEvents.Update(openEvent);
                         Console.WriteLine($"[AUTO CLOSE] Makine {machineId} için event <60sn sürdü, popup açılmadı, event otomatik kapandı");
                         // 2. WorkerEvent'leri kapat
-                        var employeeIds = new List<int>();
-                        foreach (var x in openWorkerEvents)
-                        {
-                            x.WorkerEvent.EndTime = now;
-                            db.WorkerEvents.Update(x.WorkerEvent);
-                            employeeIds.Add(x.WorkSession.EmployeeId);
-                            Console.WriteLine($"[AUTO WORKEREVENT] Çalışan {x.WorkSession.EmployeeId} için makine {machineId} tekrar çalıştı, WorkerEvent kapatıldı.");
-                        }
+                        // var employeeIds = new List<int>();
+                        // foreach (var x in openWorkerEvents)
+                        // {
+                        //     x.WorkerEvent.EndTime = now;
+                        //     db.WorkerEvents.Update(x.WorkerEvent);
+                        //     employeeIds.Add(x.WorkSession.EmployeeId);
+                        //     Console.WriteLine($"[AUTO WORKEREVENT] Çalışan {x.WorkSession.EmployeeId} için makine {machineId} tekrar çalıştı, WorkerEvent kapatıldı.");
+                        // }
                         await db.SaveChangesAsync();
                         Console.WriteLine($"[DEBUG] SaveChanges sonrası: openEvent.Id={openEvent.Id}, EndTime={openEvent.EndTime:HH:mm:ss}");
                         await _hubContext.Clients.All.SendAsync("MachineEventEnded", openEvent.Id, machineId, openEvent.EventType.ToString(), openEvent.EndTime);
@@ -215,28 +215,28 @@ namespace ProductivityAPI.Services
                             };
                             db.MachineSessions.Add(session);
                         }
-                        // 4. Yeni WorkSession aç (her çalışan için)
-                        var lastWorkSessions = new Dictionary<int, WorkSession>();
-                        foreach (var x in openWorkerEvents)
-                        {
-                            lastWorkSessions[x.WorkSession.EmployeeId] = x.WorkSession;
-                        }
-                        foreach (var empId in employeeIds.Distinct())
-                        {
-                            string workType = lastWorkSessions.ContainsKey(empId) ? lastWorkSessions[empId].WorkType ?? string.Empty : string.Empty;
-                            var newWs = new WorkSession
-                            {
-                                EmployeeId = empId,
-                                MachineId = machineId,
-                                StartTime = now,
-                                IsActive = true,
-                                Status = WorkSessionStatus.Aktif,
-                                WorkType = workType
-                            };
-                            db.WorkSessions.Add(newWs);
-                            Console.WriteLine($"[AUTO WORKSESSION] Çalışan {empId} için makine {machineId} tekrar çalıştı, yeni WorkSession başlatıldı.");
-                        }
-                        await db.SaveChangesAsync();
+                        // // 4. Yeni WorkSession aç (her çalışan için)
+                        // var lastWorkSessions = new Dictionary<int, WorkSession>();
+                        // foreach (var x in openWorkerEvents)
+                        // {
+                        //     lastWorkSessions[x.WorkSession.EmployeeId] = x.WorkSession;
+                        // }
+                        // foreach (var empId in employeeIds.Distinct())
+                        // {
+                        //     string workType = lastWorkSessions.ContainsKey(empId) ? lastWorkSessions[empId].WorkType ?? string.Empty : string.Empty;
+                        //     var newWs = new WorkSession
+                        //     {
+                        //         EmployeeId = empId,
+                        //         MachineId = machineId,
+                        //         StartTime = now,
+                        //         IsActive = true,
+                        //         Status = WorkSessionStatus.Aktif,
+                        //         WorkType = workType
+                        //     };
+                        //     db.WorkSessions.Add(newWs);
+                        //     Console.WriteLine($"[AUTO WORKSESSION] Çalışan {empId} için makine {machineId} tekrar çalıştı, yeni WorkSession başlatıldı.");
+                        // }
+                        // await db.SaveChangesAsync();
                         return;
                     }
                     else
@@ -256,15 +256,15 @@ namespace ProductivityAPI.Services
                         openEvent.EndTime = now;
                         openEvent.Description = ">=1dk duruş, popup açıldı, event kapandı";
                         db.MachineEvents.Update(openEvent);
-                        // 2. WorkerEvent'leri kapat
-                        var employeeIds = new List<int>();
-                        foreach (var x in openWorkerEvents)
-                        {
-                            x.WorkerEvent.EndTime = now;
-                            db.WorkerEvents.Update(x.WorkerEvent);
-                            employeeIds.Add(x.WorkSession.EmployeeId);
-                            Console.WriteLine($"[AUTO WORKEREVENT] Çalışan {x.WorkSession.EmployeeId} için makine {machineId} tekrar çalıştı, WorkerEvent kapatıldı.");
-                        }
+                        // // 2. WorkerEvent'leri kapat
+                        // var employeeIds = new List<int>();
+                        // foreach (var x in openWorkerEvents)
+                        // {
+                        //     x.WorkerEvent.EndTime = now;
+                        //     db.WorkerEvents.Update(x.WorkerEvent);
+                        //     employeeIds.Add(x.WorkSession.EmployeeId);
+                        //     Console.WriteLine($"[AUTO WORKEREVENT] Çalışan {x.WorkSession.EmployeeId} için makine {machineId} tekrar çalıştı, WorkerEvent kapatıldı.");
+                        // }
                         await db.SaveChangesAsync();
                         await _hubContext.Clients.All.SendAsync("MachineEventEnded", openEvent.Id, machineId, openEvent.EventType.ToString(), openEvent.EndTime);
                         // Makineyi aç (role/fault bit = 1)
@@ -281,27 +281,27 @@ namespace ProductivityAPI.Services
                             };
                             db.MachineSessions.Add(session);
                         }
-                        // 4. Yeni WorkSession aç (her çalışan için)
-                        var lastWorkSessions = new Dictionary<int, WorkSession>();
-                        foreach (var x in openWorkerEvents)
-                        {
-                            lastWorkSessions[x.WorkSession.EmployeeId] = x.WorkSession;
-                        }
-                        foreach (var empId in employeeIds.Distinct())
-                        {
-                            string workType = lastWorkSessions.ContainsKey(empId) ? lastWorkSessions[empId].WorkType ?? string.Empty : string.Empty;
-                            var newWs = new WorkSession
-                            {
-                                EmployeeId = empId,
-                                MachineId = machineId,
-                                StartTime = now,
-                                IsActive = true,
-                                Status = WorkSessionStatus.Aktif,
-                                WorkType = workType
-                            };
-                            db.WorkSessions.Add(newWs);
-                            Console.WriteLine($"[AUTO WORKSESSION] Çalışan {empId} için makine {machineId} tekrar çalıştı, yeni WorkSession başlatıldı.");
-                        }
+                        // // 4. Yeni WorkSession aç (her çalışan için)
+                        // var lastWorkSessions = new Dictionary<int, WorkSession>();
+                        // foreach (var x in openWorkerEvents)
+                        // {
+                        //     lastWorkSessions[x.WorkSession.EmployeeId] = x.WorkSession;
+                        // }
+                        // foreach (var empId in employeeIds.Distinct())
+                        // {
+                        //     string workType = lastWorkSessions.ContainsKey(empId) ? lastWorkSessions[empId].WorkType ?? string.Empty : string.Empty;
+                        //     var newWs = new WorkSession
+                        //     {
+                        //         EmployeeId = empId,
+                        //         MachineId = machineId,
+                        //         StartTime = now,
+                        //         IsActive = true,
+                        //         Status = WorkSessionStatus.Aktif,
+                        //         WorkType = workType
+                        //     };
+                        //     db.WorkSessions.Add(newWs);
+                        //     Console.WriteLine($"[AUTO WORKSESSION] Çalışan {empId} için makine {machineId} tekrar çalıştı, yeni WorkSession başlatıldı.");
+                        // }
                         await db.SaveChangesAsync();
                         return;
                     }
