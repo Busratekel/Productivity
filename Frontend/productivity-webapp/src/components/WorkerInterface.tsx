@@ -1078,7 +1078,7 @@ const WorkerInterface: React.FC = () => {
               employeeId: currentEmployee.id, 
               eventType, 
               reason: finalReason, // Reason ekle
-              description:  undefined 
+              description:  "Çalışan çalışmayı durdurdu" 
             })
           });
         } catch (apiError) {

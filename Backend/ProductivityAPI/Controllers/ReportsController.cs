@@ -829,37 +829,11 @@ namespace ProductivityAPI.Controllers
                 {
                     if (e.EventType == WorkerEventType.KişiselMola || e.EventType == WorkerEventType.İhtiyaçMolası)
                     {
-                        // WorkerEvent'in StartTime ve EndTime'ından direkt mola süresini hesapla
-                        var eEnd = e.EndTime ?? (DateTime.Now < end ? DateTime.Now : end); // EndTime null ise şu anki zamanı veya rapor bitiş zamanını kullan
-                        
-                        // Rapor aralığı ile kesişim süresini hesapla (gösterim için)
+                        var eEnd = e.EndTime ?? (DateTime.Now < end ? DateTime.Now : end);
+                        double totalMolaHours = 0;
                         double displayMolaSuresi = 0;
-                        if (e.StartTime < end && eEnd > start)
-                        {
-                            var overlapStart = e.StartTime < start ? start : e.StartTime;
-                            var overlapEnd = eEnd > end ? end : eEnd;
-                            if (overlapEnd > overlapStart)
-                            {
-                                displayMolaSuresi = (overlapEnd - overlapStart).TotalHours;
-                            }
-                        }
-                        
-                        // Eğer kesişim yoksa veya 0 ise, direkt mola süresini kullan (rapor aralığı içinde)
-                        if (displayMolaSuresi <= 0)
-                        {
-                            var toplamMolaSuresi = (eEnd - e.StartTime).TotalHours;
-                            // Sadece rapor aralığı içindeyse kullan
-                            if (e.StartTime >= start && e.StartTime < end)
-                            {
-                                displayMolaSuresi = Math.Min(toplamMolaSuresi, (end - e.StartTime).TotalHours);
-                            }
-                        }
-                        
-                        // Verimlilik hesaplaması için vardiya kontrolü yap
-                        double molaSuresi = 0;
                         if (shiftStart.HasValue && shiftEnd.HasValue)
                         {
-                            // VARDIYA VARSA: Vardiya saatleri ile kesişim kontrolü
                             var dStart = start.Date;
                             var dEnd = end.Date;
                             for (var d = dStart; d <= dEnd; d = d.AddDays(1))
@@ -870,43 +844,45 @@ namespace ProductivityAPI.Controllers
                                 {
                                     dayShiftEnd = dayShiftEnd.AddDays(1); // Gece vardiyası
                                 }
-                                
                                 // Event ile vardiya kesişimi
                                 var overlapStart = e.StartTime > dayShiftStart ? e.StartTime : dayShiftStart;
                                 var overlapEnd = eEnd < dayShiftEnd ? eEnd : dayShiftEnd;
-                                
                                 // Rapor aralığı ile de kesişim kontrolü
                                 overlapStart = overlapStart < start ? start : overlapStart;
                                 overlapEnd = overlapEnd > end ? end : overlapEnd;
-                                
                                 if (overlapEnd > overlapStart)
                                 {
-                                    molaSuresi += (overlapEnd - overlapStart).TotalHours;
+                                    var overlapHours = (overlapEnd - overlapStart).TotalHours;
+                                    totalMolaHours += overlapHours;
+                                    displayMolaSuresi += overlapHours;
                                 }
                             }
                         }
                         else
                         {
-                            // VARDIYA YOKSA: Rapor aralığı ile kesişim
-                            molaSuresi = displayMolaSuresi;
+                            // Vardiya yoksa, rapor aralığı ile kesişim
+                            var overlapStart = e.StartTime < start ? start : e.StartTime;
+                            var overlapEnd = eEnd > end ? end : eEnd;
+                            if (overlapEnd > overlapStart)
+                            {
+                                var overlapHours = (overlapEnd - overlapStart).TotalHours;
+                                totalMolaHours += overlapHours;
+                                displayMolaSuresi += overlapHours;
+                            }
                         }
-                        
                         // Verimlilik hesaplaması için ekle
-                        if (molaSuresi > 0)
+                        if (totalMolaHours > 0)
                         {
-                            personalBreakHours += molaSuresi;
+                            personalBreakHours += totalMolaHours;
                         }
-                        
                         // Gösterim için: Sadece displayMolaSuresi > 0 ise ekle
                         if (displayMolaSuresi > 0)
                         {
-                            var reasonText = !string.IsNullOrEmpty(e.Reason) 
-                                ? e.Reason 
+                            var reasonText = !string.IsNullOrEmpty(e.Reason)
+                                ? e.Reason
                                 : (e.EventType == WorkerEventType.KişiselMola ? "Kişisel Mola" : "İhtiyaç Molası");
                             var breakMinutesRaw = displayMolaSuresi * 60.0;
-                            // Frontend ile uyumlu olması için tam sayıya yuvarla (frontend Math.round kullanıyor)
                             var breakMinutesRounded = Math.Round(breakMinutesRaw);
-                            // Toplamı yuvarlanmış dakika değerinden hesapla (tutarlılık için)
                             var breakHoursFromRounded = breakMinutesRounded / 60.0;
                             totalBreakHoursForDisplay += breakHoursFromRounded;
                             breakReasonDetails.Add(new BreakReasonDetailDto { Label = reasonText, Minutes = breakMinutesRounded });
@@ -1342,7 +1318,52 @@ namespace ProductivityAPI.Controllers
         double? notStartedDuration = null;
         if (notStartedSession != null)
         {
-            notStartedDuration = (now - notStartedSession.StartTime).TotalMinutes + 2;
+            // Vardiya ve mola bilgilerini çek
+            var shift = await _context.Shifts.AsNoTracking().Include(s => s.ShiftBreaks).FirstOrDefaultAsync(s => s.IsActive);
+            TimeOnly? shiftStart = shift?.StartTime;
+            TimeOnly? shiftEnd = shift?.EndTime;
+            List<ShiftBreak> shiftBreaks = (shift != null && shift.ShiftBreaks != null) ? shift.ShiftBreaks.ToList() : new List<ShiftBreak>();
+            var sessionStart = notStartedSession.StartTime;
+            var sessionEnd = now;
+            double totalMinutes = 0;
+            if (shiftStart.HasValue && shiftEnd.HasValue)
+            {
+                var dStart = sessionStart.Date;
+                var dEnd = sessionEnd.Date;
+                for (var d = dStart; d <= dEnd; d = d.AddDays(1))
+                {
+                    var dayShiftStart = d.Add(shiftStart.Value.ToTimeSpan());
+                    var dayShiftEnd = d.Add(shiftEnd.Value.ToTimeSpan());
+                    if (dayShiftEnd <= dayShiftStart) dayShiftEnd = dayShiftEnd.AddDays(1);
+                    var overlapStart = sessionStart > dayShiftStart ? sessionStart : dayShiftStart;
+                    var overlapEnd = sessionEnd < dayShiftEnd ? sessionEnd : dayShiftEnd;
+                    if (overlapEnd > overlapStart)
+                    {
+                        var overlapMinutes = (overlapEnd - overlapStart).TotalMinutes;
+                        // Molaları çıkar
+                        if (shiftBreaks.Any())
+                        {
+                            foreach (var sb in shiftBreaks.Where(b => b.IsActive))
+                            {
+                                var breakStart = d.Add(sb.StartTime.ToTimeSpan());
+                                var breakEnd = d.Add(sb.EndTime.ToTimeSpan());
+                                if (breakEnd <= breakStart) breakEnd = breakEnd.AddDays(1);
+                                var breakOverlapStart = breakStart > overlapStart ? breakStart : overlapStart;
+                                var breakOverlapEnd = breakEnd < overlapEnd ? breakEnd : overlapEnd;
+                                if (breakOverlapEnd > breakOverlapStart)
+                                    overlapMinutes -= (breakOverlapEnd - breakOverlapStart).TotalMinutes;
+                            }
+                        }
+                        totalMinutes += Math.Max(0, overlapMinutes);
+                    }
+                }
+            }
+            else
+            {
+                totalMinutes = (sessionEnd - sessionStart).TotalMinutes;
+            }
+            // +2 dakika eklemek istiyorsan buraya ekle
+            notStartedDuration = totalMinutes + 2;
         }
 
         return Ok(new {

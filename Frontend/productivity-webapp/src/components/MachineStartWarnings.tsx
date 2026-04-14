@@ -2,7 +2,8 @@ import React, { useEffect, useState, useRef } from "react";
 
 interface Warning {
   machineName: string;
-  durationMinutes: number;
+  durationMinutes?: number; // yedek, eski API için
+  makineBaslatilmadiHours?: number; // backend'den gelen makine başlatılamadı süresi (saat)
   employee?: string; // backend'den gelen çalışan adı
 }
 
@@ -41,7 +42,6 @@ const MachineStartWarnings: React.FC<MachineStartWarningsProps> = ({ showCloseBu
 
   // Her 10 dakikada bir popup kontrolü (manuel kapatma varsa 5 dk bekle)
   useEffect(() => {
-    const POPUP_MANUAL_COOLDOWN_MS = 5 * 60 * 1000; // 5 dakika
     const checkAndShowPopup = () => {
       if (manualCloseCooldown) return;
       const hasLongWarning = latestWarnings.some(w => w.durationMinutes >= 5);
@@ -140,7 +140,11 @@ const MachineStartWarnings: React.FC<MachineStartWarningsProps> = ({ showCloseBu
               {w.machineName.toUpperCase()} MAKİNESİ
             </div>
             <div style={{ fontSize: "2.1rem", fontWeight: 800, marginBottom: 10, color: "black" }}>
-              {formatDuration(w.durationMinutes + 2)}'dır başlatılmadı!
+              {formatDuration(
+                w.makineBaslatilmadiHours !== undefined
+                  ? Math.round((w.makineBaslatilmadiHours * 60) + 2)
+                  : (w.durationMinutes ?? 0)
+              )}'dır başlatılmadı!
             </div>
             {w.employee && (
               <div style={{ fontSize: "1.7rem", color: "#b00", fontWeight: 700, marginTop: 18, letterSpacing: 1 }}>
