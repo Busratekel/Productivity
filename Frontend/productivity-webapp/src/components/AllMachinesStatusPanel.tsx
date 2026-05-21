@@ -1,3 +1,4 @@
+
 import React, { useEffect, useState } from "react";
 import MachineStatusGauge from "./MachineStatusGauge";
 import axios from "axios";
@@ -5,9 +6,15 @@ import axios from "axios";
 interface MachineSummary {
   machineId: number;
   name: string;
+  groupId?: number;
 }
 
-const AllMachinesStatusPanel: React.FC = () => {
+interface AllMachinesStatusPanelProps {
+  groupId?: number | null;
+  groupName?: string | null;
+}
+
+const AllMachinesStatusPanel: React.FC<AllMachinesStatusPanelProps> = ({ groupId, groupName }) => {
   const [machines, setMachines] = useState<MachineSummary[]>([]);
 
   useEffect(() => {
@@ -15,7 +22,7 @@ const AllMachinesStatusPanel: React.FC = () => {
     const fetchMachines = () => {
       axios.get("/api/machines").then((res) => {
         if (isMounted) {
-          setMachines(res.data.map((m: any) => ({ machineId: m.id, name: m.name })));
+          setMachines(res.data.map((m: any) => ({ machineId: m.id, name: m.name, groupId: m.groupId })));
         }
       });
     };
@@ -23,6 +30,14 @@ const AllMachinesStatusPanel: React.FC = () => {
     const interval = setInterval(fetchMachines, 10000); // 10 saniyede bir yenile
     return () => { isMounted = false; clearInterval(interval); };
   }, []);
+
+  // Eğer groupId veya groupName varsa, sadece o gruba ait makineleri göster
+  let filteredMachines = machines;
+  if (groupId) {
+    filteredMachines = machines.filter(m => m.groupId === groupId);
+  } else if (groupName) {
+    filteredMachines = machines.filter(m => m.name && m.name.toLowerCase().includes(groupName.toLowerCase()));
+  }
 
   return (
     <div style={{
@@ -37,7 +52,7 @@ const AllMachinesStatusPanel: React.FC = () => {
       padding: 32,
       maxWidth: 1700
     }}>
-      {machines.map((m) => (
+      {filteredMachines.map((m) => (
         <div key={m.machineId} style={{ minWidth: 350, maxWidth: 400 }}>
           <MachineStatusGauge machineId={m.machineId} />
         </div>

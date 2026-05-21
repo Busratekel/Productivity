@@ -15,8 +15,6 @@ const AdminLogin: React.FC<AdminLoginProps> = ({ onLogin }) => {
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    
-    console.log('handleLogin fonksiyonu tetiklendi.');
 
     if (!username.trim() || !password.trim()) {
       setError('Kullanıcı adı ve şifre gereklidir.');

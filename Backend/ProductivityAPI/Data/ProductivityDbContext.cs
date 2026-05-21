@@ -31,6 +31,7 @@ namespace ProductivityAPI.Data
         public DbSet<TailoringStation> TailoringStations { get; set; }
         public DbSet<PackagingStation> PackagingStations { get; set; }
         public DbSet<EmployeeClockIn> EmployeeClockIns { get; set; }
+        public DbSet<MachineGroup> MachineGroups { get; set; }
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -196,6 +197,25 @@ namespace ProductivityAPI.Data
                     .HasForeignKey(ec => ec.EmployeeId)
                     .OnDelete(DeleteBehavior.Restrict);
             });
+            // MachineGroup configuration
+                    modelBuilder.Entity<MachineGroup>(entity =>
+                    {
+                        entity.HasKey(g => g.Id);
+                        entity.Property(g => g.Name).IsRequired().HasMaxLength(100);
+                        entity.HasOne(g => g.ParentGroup)
+                            .WithMany(g => g.SubGroups)
+                            .HasForeignKey(g => g.ParentGroupId)
+                            .OnDelete(DeleteBehavior.Restrict);
+                    });
+
+                    // Machine - MachineGroup relation
+                    modelBuilder.Entity<Machine>(entity =>
+                    {
+                        entity.HasOne(m => m.Group)
+                            .WithMany(g => g.Machines)
+                            .HasForeignKey(m => m.GroupId)
+                            .OnDelete(DeleteBehavior.Restrict);
+                    });
 
             // Seed data
             SeedData(modelBuilder);

@@ -14,6 +14,11 @@ namespace ProductivityAPI.Models
         UretimPlaniDegisikligi = 4, // Verimliliği etkilemez
         OperatorMolasi = 5,         // Verimliliği etkilemez
         Tanımsız = 6,        // <1dk duruşlar (sebep seçilmeden başlatılan)
+
+        // NSC grubuna özel sebepler
+        UrunDegisimi = 7,   // Ürün değişimi (NSC)
+        Tikanma = 8,        // Tıkanma (NSC)
+        ElyafSarma = 9      // Elyaf sarma (NSC)
     }
 
     public class MachineEvent

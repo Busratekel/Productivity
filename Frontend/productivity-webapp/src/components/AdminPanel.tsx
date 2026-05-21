@@ -1,8 +1,10 @@
 
 import React, { useState, useEffect } from 'react';
 import MachineStartWarnings from './MachineStartWarnings';
+import MachineGroupAdminPanel from './MachineGroupAdminPanel';
 import { useNavigate } from 'react-router-dom';
 import AdminLogin from './AdminLogin';
+import MachineSelectSettings from './MachineSelectSettings';
 
 const API_BASE_URL = 'http://localhost:7001/api';
  
@@ -38,6 +40,7 @@ interface Machine {
   scheduleStartDate?: string;
   scheduleEndDate?: string;
   isPlannedToWork?: boolean;
+  GroupId?: number;
 }
 
 interface WorkSession {
@@ -152,6 +155,7 @@ const AdminPanel: React.FC = () => {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [machines, setMachines] = useState<Machine[]>([]);
+  const [groupId, setGroupId] = useState<number | null>(null);
   const [workSessions, setWorkSessions] = useState<WorkSession[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -170,7 +174,7 @@ const AdminPanel: React.FC = () => {
   // Yönetim alt menü görünürlüğü
   const [showManagementSubMenu, setShowManagementSubMenu] = useState(false);
   // Yönetim alt sekmesi
-  const [managementSubTab, setManagementSubTab] = useState<'machine' | 'employee'>('machine');
+  const [managementSubTab, setManagementSubTab] = useState<'machine' | 'group' | 'employee'>('machine');
   
   // Planlama alt menü görünürlüğü
   const [showPlanningSubMenu, setShowPlanningSubMenu] = useState(false);
@@ -312,6 +316,13 @@ const AdminPanel: React.FC = () => {
     }
   }, []);
 
+  const [groups, setGroups] = useState<{ id: number; name: string }[]>([]);
+    useEffect(() => {
+      fetch('/api/machinegroups')
+        .then(res => res.json())
+        .then(data => setGroups(data));
+    }, []);
+
   // Gerçek zamanlı sayaç güncelleme (aktif oturumlardan tabloyu sıfırdan kur)
   useEffect(() => {
     const interval = setInterval(async () => {
@@ -412,6 +423,21 @@ const AdminPanel: React.FC = () => {
       loadPackagingStations();
     }
   }, [activeTab, planningSubTab, packagingStartDate, packagingEndDate]);
+
+  //Hangi makine için popup
+  const [showMachineAssignModal, setShowMachineAssignModal] = useState(false);
+  const [localAssignedMachineId, setLocalAssignedMachineId] = useState<number | null>(() => {
+    const val = localStorage.getItem('assignedMachineId');
+    return val ? Number(val) : null;
+  });
+  const handleAssignMachine = (id: number) => {
+    setLocalAssignedMachineId(id);
+    if (id === null) {
+    localStorage.removeItem('assignedMachineId');
+    } else {
+      localStorage.setItem('assignedMachineId', String(id));
+    }
+  };
 
   // Vardiya CRUD functions
   const loadShifts = async () => {
@@ -1522,7 +1548,7 @@ const AdminPanel: React.FC = () => {
 
   const updateTailoringStatus = async (id: number, newStatus: string) => {
     try {
-      const response = await fetch(`${API_BASE_URL}/tailoringstations/${id}/status`, {
+      const response = await fetch(`${API_BASE_URL}/tailoringstations/${id}/status` ,{
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ Status: newStatus })
@@ -1637,19 +1663,19 @@ const AdminPanel: React.FC = () => {
 
   // Makine CRUD fonksiyonları
   const saveMachine = async (formData: any) => {
-      // Debug: formData içeriğini konsola yaz
-      console.log('Makine submit formData:', formData);
     try {
       const url = editingMachine 
         ? `${API_BASE_URL}/machines/${editingMachine.id}`
         : `${API_BASE_URL}/machines`;
-      
+
       // Sadece makineye ait alanları gönder
       const {
         scheduleStartDate,
         scheduleEndDate,
         isPlannedToWork,
         scheduleId,
+        groupId,
+        reasonIds,
         ...machinePayload
       } = formData;
       // plcRack ve plcSlot'u her zaman sayı olarak gönder
@@ -1667,7 +1693,8 @@ const AdminPanel: React.FC = () => {
         IsActive: true,
         scheduleStartDate: scheduleStartDate || '',
         scheduleEndDate: scheduleEndDate || '',
-        isPlannedToWork: typeof isPlannedToWork === 'boolean' ? isPlannedToWork : true
+        isPlannedToWork: typeof isPlannedToWork === 'boolean' ? isPlannedToWork : true,
+        GroupId: groupId ?? null
       };
       // Opsiyonel PLC alanlarını sadece doluysa ekle
       if (machinePayload.plcFaultBitAddress) machinePayloadFixed.PLCFaultBitAddress = machinePayload.plcFaultBitAddress;
@@ -1692,6 +1719,14 @@ const AdminPanel: React.FC = () => {
         machineId = created.id;
       }
 
+      // Sebep atamalarını kaydet (POST, düz dizi)
+      if (Array.isArray(reasonIds) && machineId) {
+        await fetch(`/api/machines/${machineId}/reason-assignments`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(reasonIds)
+        });
+      }
 
       setSuccess(editingMachine ? 'Makine güncellendi' : 'Makine oluşturuldu');
       setShowMachineForm(false);
@@ -2303,10 +2338,7 @@ const AdminPanel: React.FC = () => {
     <div className="admin-content-section">
       <h2>🛠️ Yönetim</h2>
       <br></br>
-
-      {/* İçerik-içi alt menü kaldırıldı; seçim sol menüden yapılır */}
-
-      {managementSubTab === 'machine' ? (
+      {managementSubTab === 'machine' && (
         <div>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
             <div>
@@ -2317,7 +2349,7 @@ const AdminPanel: React.FC = () => {
               + Yeni Makine Ekle
             </button>
           </div>
-
+           <br />
           <div className="table-container">
             <table className="data-table">
               <thead>
@@ -2368,18 +2400,20 @@ const AdminPanel: React.FC = () => {
               </tbody>
             </table>
           </div>
-
           {showMachineForm && (
             <MachineForm
               machine={editingMachine}
               onSave={saveMachine}
               onCancel={() => { setShowMachineForm(false); setEditingMachine(null); }}
+              groups={groups}
             />
           )}
-
-          {/* Makine Çalışma Planı Modal kaldırıldı, plan yönetimi tablo altında */}
         </div>
-      ) : (
+      )}
+      {managementSubTab === 'group' && (
+        <MachineGroupAdminPanel />
+      )}
+      {managementSubTab === 'employee' && (
         <div>
           <h3>⏰ Vardiya Yönetimi</h3>
           <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '0.75rem' }}>
@@ -3467,7 +3501,63 @@ const AdminPanel: React.FC = () => {
           )}
         </div>
       );
-    } else if (activeReportChartSubTab === 'machine-charts') {
+    }else if (activeReportChartSubTab === 'machine-charts') {
+          // Değişkenler if dışına taşındı, değer ataması if içinde
+          let dd = 0;
+          let toplamdurus2 = 0;
+          let operatingHours = 0;
+          if (machineReport && machineReport.length > 0) {
+            const selectedMachineId = machineChartMachineId === 'all' ? null : Number(machineChartMachineId);
+            const pick = selectedMachineId === null ? null : machineReport.find((x:any)=> Number(x.machineId) === selectedMachineId);
+            const list = pick ? [pick] : machineReport;
+
+            // BreakdownDetails üzerinden kategorileri ayır - Geliştirilmiş normalize fonksiyonu
+            const norm = (s:string)=> {
+              if (!s) return '';
+              return s.toLowerCase()
+                .replace(/ı/g,'i')
+                .replace(/ğ/g,'g')
+                .replace(/ü/g,'u')
+                .replace(/ş/g,'s')
+                .replace(/ö/g,'o')
+                .replace(/ç/g,'c')
+                .replace(/\s+/g, '') // Boşlukları kaldır
+                .trim();
+            };
+            // --- TÜM DİLİMLER breakdownDetails ÜZERİNDEN ---
+            // Tüm breakdownDetails'ı topla ve kategorilere ayır
+            const sumByReason = (label:string) => {
+              const allBreakdown = list.flatMap((r:any) => (r.breakdownDetails || r.BreakdownDetails || []));
+              const normLabel = norm(label);
+              return allBreakdown
+                .filter((d:any) => norm(d.reason||d.Reason) === normLabel)
+                .reduce((acc:number, d:any) => acc + Number(d.durationHours || d.DurationHours || 0), 0);
+            };
+            const arizaHours = sumByReason('Makine Arızası');
+            const iplikHours = sumByReason('İplik Değişimi');
+            const operatorBreakHours = sumByReason('Operatör Molası');
+            const uretimPlaniDegisikligiHours = sumByReason('Üretim Planı Değişikliği');
+            const urunDegisimiHours = sumByReason('Ürün Değişimi');
+            const elyafSarmaHours = sumByReason('Elyaf Sorma');
+            const tikanmaHours = sumByReason('Tıkanma');
+            const tanimsizHours = sumByReason('Tanımsız Duruş');
+            const makineBaslatilmadiHours = sumByReason('Makine Başlatılmadı');
+            console.log("Makine başltılmadı"+ makineBaslatilmadiHours);
+            console.log("arizaHoursı"+ arizaHours);
+            console.log("iplikHours"+ iplikHours);
+            console.log("operatorBreakHours"+ operatorBreakHours);
+            console.log("uretimPlaniDegisikligiHours"+ uretimPlaniDegisikligiHours);
+            console.log("tikanmaHours"+ tikanmaHours);
+            console.log("tanimsizHours"+ tanimsizHours);
+            // breakdownDetails'ın ham halini logla
+            operatingHours = pick ? Number(pick.operatingHours) : 0;
+            console.log("operating hours"+operatingHours);
+            const toplamDurus1 = pick ? Number(pick.breakdownHours) : 0;
+            toplamdurus2 = toplamDurus1 + makineBaslatilmadiHours;
+            console.log("toplam duruş"+toplamdurus2);
+            dd = toplamdurus2 - operatingHours;
+            console.log("dd"+dd);
+          }
       return (
         <div className="admin-content-section">
           <h2>🏭 Makine Grafikler</h2>
@@ -3475,12 +3565,8 @@ const AdminPanel: React.FC = () => {
           <div style={{ background: '#f1f5f9', border: '1px solid #cbd5e1', borderRadius: 8, padding: '12px 16px', margin: '12px 0', fontSize: 13, color: '#334155', maxWidth: 600 }}>
             <ul style={{ margin: '8px 0 0 0', padding: '0 0 0 18px' }}>
               <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#6366f1', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Net Vardiya Süresi:</b> Vardiya başlangıcı ile bitişi arasındaki toplam süreden, tanımlı molaların çıkarılmasıyla elde edilen net çalışma süresidir. Makinenin/çalışanın teorik olarak çalışabileceği toplam süreyi gösterir.</li>
-              <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#2563eb', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Çalışma Süresi:</b> Vardiya yoksa makinenin gerçekten aktif olarak çalıştığı toplam süredir.</li>
-              <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#16a34a', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Etkin Çalışma:</b> Makinenin üretimde aktif olarak çalıştığı süre.</li>
-              <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#ef4444', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Makine Arızası:</b> Makinede arıza nedeniyle gerçekleşen duruş süresi.</li>
-              <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#b72dc9', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>İplik Değişimi:</b> İplik değiştirme işlemi nedeniyle makinenin durduğu süre.</li>
-              <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#2d6ec9', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Operatör Molası:</b> Operatörün mola verdiği süre.</li>
-              <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#0a020b', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Üretim Planı Değişikliği:</b> Üretim panı değiştirme işlemi nedeniyle makinenin durduğu süre.</li>
+              {/* <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#2563eb', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Çalışma Süresi:</b> Vardiya yoksa makinenin gerçekten aktif olarak çalıştığı toplam süredir.</li> */}
+              <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#16a34a', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Etkin Çalışma:</b> Makinenin üretimde molalar çıkmış,aktif olarak çalıştığı süre.</li>
               <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#fbbf24', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Tanımsız Duruş:</b> Nedeni belirlenemeyen veya sisteme girilmemiş duruşlar.</li>
               <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#5e094b', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Makine Başlatılmadı:</b> Vardiya başında makinenin hiç başlatılmadığı süre.</li>
             </ul>
@@ -3492,7 +3578,7 @@ const AdminPanel: React.FC = () => {
           </div>
           {machineReport && machineReport.length > 0 ? (
             <div style={{ marginTop: '16px' }}>
-              <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginBottom: '8px' }}>
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginBottom: '8px', flexWrap: 'wrap' }}>
                 <div style={{ fontWeight: 600 }}>🏭 Makine Verimliliği</div>
                 <select className="form-select" style={{ maxWidth: 220 }} value={machineChartMachineId} onChange={(e)=>setMachineChartMachineId(e.target.value)}>
                   <option value="all">Tümü (ortalama)</option>
@@ -3500,6 +3586,23 @@ const AdminPanel: React.FC = () => {
                     <option key={m.machineId || m.machineName} value={String(m.machineId || m.machineName)}>{m.machineName}</option>
                   ))}
                 </select>
+                
+                {/* Uyarı kutusu başlığın yanında */}
+                {toplamdurus2 > operatingHours  && (
+                  <div style={{
+                    background: '#fff0f0',
+                    border: '1px solid #ef4444',
+                    color: '#b91c1c',
+                    borderRadius: 12,
+                    padding: '8px 18px',
+                    fontWeight: 600,
+                    fontSize: 15,
+                    marginLeft: 16,
+                    boxShadow: '0 2px 8px 0 rgba(239,68,68,0.08)'
+                  }}>
+                    ⚠️ Duruş süresi, çalışma süresinden fazla! Lütfen verileri kontrol edin.
+                  </div>
+                )}
               </div>
               {(() => {
                 // Makine seçimi: ID'ye göre bul
@@ -3507,8 +3610,7 @@ const AdminPanel: React.FC = () => {
                 const pick = selectedMachineId === null ? null : machineReport.find((x:any)=> Number(x.machineId) === selectedMachineId);
                 const list = pick ? [pick] : machineReport;
                 const avg = (arr:number[]) => (arr.length ? arr.reduce((a,c)=> a+Number(c||0),0)/arr.length : 0);
-                
-                
+
                 // BreakdownDetails üzerinden kategorileri ayır - Geliştirilmiş normalize fonksiyonu
                 const norm = (s:string)=> {
                   if (!s) return '';
@@ -3524,8 +3626,8 @@ const AdminPanel: React.FC = () => {
                 };
                 // --- TÜM DİLİMLER breakdownDetails ÜZERİNDEN ---
                 // Tüm breakdownDetails'ı topla ve kategorilere ayır
-                const allBreakdown = list.flatMap((r:any) => (r.breakdownDetails || r.BreakdownDetails || []));
                 const sumByReason = (label:string) => {
+                  const allBreakdown = list.flatMap((r:any) => (r.breakdownDetails || r.BreakdownDetails || []));
                   const normLabel = norm(label);
                   return allBreakdown
                     .filter((d:any) => norm(d.reason||d.Reason) === normLabel)
@@ -3535,8 +3637,11 @@ const AdminPanel: React.FC = () => {
                 const iplikHours = sumByReason('İplik Değişimi');
                 const operatorBreakHours = sumByReason('Operatör Molası');
                 const uretimPlaniDegisikligiHours = sumByReason('Üretim Planı Değişikliği');
+                const urunDegisimiHours = sumByReason('Ürün Değişimi');
+                const elyafSarmaHours = sumByReason('Elyaf Sorma');
+                const tikanmaHours = sumByReason('Tıkanma');
                 const tanimsizHours = sumByReason('Tanımsız Duruş');
-                const breakdownTotal = arizaHours + iplikHours + tanimsizHours;
+                const breakdownTotal = arizaHours + iplikHours + tanimsizHours + operatorBreakHours + urunDegisimiHours + uretimPlaniDegisikligiHours + elyafSarmaHours + tikanmaHours;
                 const avgEffPercent = list.length ? (list.reduce((a:number,c:any)=> a + Number(c.efficiencyPercent||0), 0) / list.length) : 0;
                 // Use backend values only for averages
                 const totalShiftHours = avg(list.map((r:any)=> Number(r.totalShiftHours || r.TotalShiftHours || 0)));
@@ -3544,11 +3649,12 @@ const AdminPanel: React.FC = () => {
                 const idle = avg(list.map((r:any)=> Number(r.idleHours || 0)));
                 const makineBaslatilmadiHours = avg(list.map((r:any)=> Number(r.makineBaslatilmadiHours || 0)));
                 const operatingHours = avg(list.map((r:any)=> Number(r.operatingHours || 0)));
-                
+                // Toplam duruş süresi ve uyarı kontrolü
+                const toplamDurus = breakdownTotal + makineBaslatilmadiHours ;
                 const size = 240; const stroke = 22; const radius = (size - stroke) / 2;
-                
+
                 const fmtHM = (h:number) => { const hrs = Math.floor(h); const mins = Math.round((h - hrs) * 60); return hrs > 0 ? `${hrs} s ${mins} dk` : `${mins} dk`; };
-                
+
                 const fmtHMm = (min:number) => {
                   const total = Number(min||0);
                   const h = Math.floor(total / 60);
@@ -3557,7 +3663,6 @@ const AdminPanel: React.FC = () => {
                   const mFormatted = m === 0 ? 0 : Math.round(m);
                   return h ? `${h} s ${mFormatted} dk` : `${mFormatted} dk`;
                 };
-                
 
                 // --- breakdownDetails + Etkin Çalışma + Boş Süre ---
                 const reasonColorsRaw: Record<string, string> = {
@@ -3566,23 +3671,59 @@ const AdminPanel: React.FC = () => {
                   'Tanımsız Duruş': '#fbbf24',
                   'Operatör Molası': '#2d6ec9',
                   'Üretim Planı Değişikliği': '#0a020b',
-                  'Makine Başlatılmadı': '#5e094b',
+                  'Makine Başlatılmadı': '#94a3b8',
                   'Etkin Çalışma': '#16a34a',
-                  'Boş Süre (Vardiya)': '#94a3b8',
+                  'Ürün Değişimi': '#f59e42',
+                  'Elyaf Sarma': '#5e094b',
+                  'Tıkanma': '#f51313',
                 };
                 // Normalize anahtarlarla renk tablosu oluştur
                 const reasonColors: Record<string, string> = {};
                 Object.keys(reasonColorsRaw).forEach(key => {
-                  // norm fonksiyonu yukarıda tanımlı
                   reasonColors[norm(key)] = reasonColorsRaw[key];
                 });
+
+                // Makinenin grup adını bul
+                let groupName = '';
+                if (pick && (pick.groupName || pick.GroupName)) {
+                  groupName = (pick.groupName || pick.GroupName || '').toString();
+                } else if (pick && pick.machineName && pick.machineName.toLowerCase().includes('nsc')) {
+                  groupName = 'NSC';
+                }
+                const isNSC = groupName.toLowerCase().includes('nsc');
+
+                // NSC makineleri için NSC'ye özel ve standart sebepler
+                const nscReasonLabels = [
+                  'Makine Arızası',
+                  'İplik Değişimi',
+                  'Üretim Planı Değişikliği',
+                  'Operatör Molası',
+                  'Ürün Değişimi',
+                  'Tıkanma',
+                  'Elyaf Sarma',
+                  'Tanımsız Duruş',
+                  'Makine Başlatılmadı',
+                  'Etkin Çalışma',
+                ];
+                // Diğer makineler için sadece standart sebepler
+                const stdReasonLabels = [
+                  'Makine Arızası',
+                  'İplik Değişimi',
+                  'Üretim Planı Değişikliği',
+                  'Operatör Molası',
+                  'Tanımsız Duruş',
+                  'Makine Başlatılmadı',
+                  'Etkin Çalışma',
+                ];
+                const allowedLabels = isNSC ? nscReasonLabels : stdReasonLabels;
+
                 // Pie chart ve legend için her kategoriye karşılık dakika bazında değerler
                 // Backend'den gelen tüm değerler saat cinsinden, pie chart ve legend için dakika cinsine çevrilir
                 const legendItems = [
                   {
                     color: reasonColors[norm('Etkin Çalışma')],
                     label: 'Etkin Çalışma',
-                    value: Math.max(0, Math.round(etkinCalisma * 60)), // saat -> dakika
+                    value: Math.max(0, Math.round(etkinCalisma * 60)),
                   },
                   {
                     color: reasonColors[norm('Makine Arızası')],
@@ -3604,6 +3745,22 @@ const AdminPanel: React.FC = () => {
                     label: 'Üretim Planı Değişikliği',
                     value: Math.max(0, Math.round(uretimPlaniDegisikligiHours * 60)),
                   },
+                  // NSC'ye özel sebepler
+                  isNSC ? {
+                    color: reasonColors[norm('Ürün Değişimi')],
+                    label: 'Ürün Değişimi',
+                    value: Math.max(0, Math.round(urunDegisimiHours * 60)),
+                  } : null,
+                  isNSC ? {
+                    color: reasonColors[norm('Elyaf Sarma')],
+                    label: 'Elyaf Sarma',
+                    value: Math.max(0, Math.round(elyafSarmaHours * 60)),
+                  } : null,
+                  isNSC ? {
+                    color: reasonColors[norm('Tıkanma')],
+                    label: 'Tıkanma',
+                    value: Math.max(0, Math.round(tikanmaHours * 60)),
+                  } : null,
                   {
                     color: reasonColors[norm('Tanımsız Duruş')],
                     label: 'Tanımsız Duruş',
@@ -3613,20 +3770,16 @@ const AdminPanel: React.FC = () => {
                     color: reasonColors[norm('Makine Başlatılmadı')],
                     label: 'Makine Başlatılmadı',
                     value: Math.max(0, Math.round(makineBaslatilmadiHours * 60)),
-                  },
-                  // {
-                  //   color: reasonColors[norm('Boş Süre (Vardiya)')],
-                  //   label: 'Boş Süre (Vardiya)',
-                  //   value: Math.max(0, Math.round(idle * 60)),
-                  // },
-                ];
+                  }
+                ].filter(Boolean).filter(item => allowedLabels.includes(item.label));
                 // Pie toplamını legend üzerinden dakika bazında hesapla
                 const totalPieMin = legendItems.reduce((a,c)=> a + Number(c.value||0), 0);
 
-                
                 return (
-                  <div style={{ display:'flex', alignItems:'center', gap:'24px', flexWrap:'wrap', justifyContent: 'center', padding: '20px' }}>
-                    <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center' }}>
+                  <div style={{ display:'flex', alignItems:'flex-start', gap:'40px', flexWrap:'wrap', justifyContent: 'center', padding: '20px' }}>
+
+                    {/* Pie chart ve legend sol tarafta */}
+                    <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center' }}>
                       <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
                         {/* Arka plan çemberi */}
                         <circle cx={size/2} cy={size/2} r={radius} stroke="#e5e7eb" strokeWidth={stroke} fill="none" />
@@ -3673,6 +3826,26 @@ const AdminPanel: React.FC = () => {
                         <text x={size/2} y={size/2} dominantBaseline="middle" textAnchor="middle" fontSize="20" fontWeight="700">%{avgEffPercent.toFixed(1)}</text>
                       </svg>
                     </div>
+
+                    {/* Sağda kutular alt alta ve daha şık */}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '18px', minWidth: 260, marginLeft: 0 }}>
+                      <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 16, padding: '24px 28px', boxShadow: '0 2px 12px 0 rgba(16,30,54,0.04)' }}>
+                        <div style={{ fontWeight: 700, fontSize: 18, marginBottom: 12, color: '#374151', letterSpacing: '-0.5px' }}>Toplam Duruş Süresi</div>
+                        <div style={{ fontSize: 34, fontWeight: 800, color: '#ef4444', marginBottom: 6, letterSpacing: '-1px' }}>
+                          {fmtHMm(Math.round(toplamDurus * 60))}
+                        </div>
+                        <div style={{ fontSize: 14, color: '#64748b', fontWeight: 500 }}>Tüm duruşların toplamı</div>
+                      </div>
+                      <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 16, padding: '24px 28px', boxShadow: '0 2px 12px 0 rgba(16,30,54,0.04)' }}>
+                        <div style={{ fontWeight: 700, fontSize: 18, marginBottom: 12, color: '#374151', letterSpacing: '-0.5px' }}>Toplam Çalışma Süresi</div>
+                        <div style={{ fontSize: 34, fontWeight: 800, color: '#19ad2d', marginBottom: 6, letterSpacing: '-1px' }}>
+                          {fmtHMm(Math.round(operatingHours * 60))}
+                        </div>
+                        <div style={{ fontSize: 14, color: '#64748b', fontWeight: 500 }}>Makinenin sinyal geldiği süre boyunca toplam çalışma süresi</div>
+                      </div>
+
+                    </div>
+                    
                     
                     <div style={{ display:'grid', gap:'8px', minWidth: 280 }}>
                       {totalShiftHours > 0 && (
@@ -3682,20 +3855,26 @@ const AdminPanel: React.FC = () => {
                           <span style={{ fontSize: '14px', fontWeight: '600' }}>Vardiya Süresi (Net): <strong>{fmtHM(totalShiftHours)}</strong></span>
                         </div>
                       )}
-                      {legendItems.map((item, i) => (
-                        <div key={i} style={{ display:'flex', alignItems:'center', gap:'8px' }}>
-                          <span style={{ width:16, height:16, background:item.color, display:'inline-block', borderRadius:3 }}></span>
-                          <span style={{ fontSize: '18px', color:item.color }}>&rarr;</span>
-                          <span style={{ fontSize: '14px' }}>{item.label}: <strong>{fmtHMm(item.value as number)}</strong></span>
-                        </div>
-                      ))}
-                      {totalShiftHours <= 0 && (
+                      {legendItems.map((item, i) => {
+                        const percent = totalPieMin > 0 ? ((item.value / totalPieMin) * 100).toFixed(1) : '0';
+                        return (
+                          <div key={i} style={{ display:'flex', alignItems:'center', gap:'8px' }}>
+                            <span style={{ width:16, height:16, background:item.color, display:'inline-block', borderRadius:3 }}></span>
+                            <span style={{ fontSize: '18px', color:item.color }}>&rarr;</span>
+                            <span style={{ fontSize: '14px' }}>{item.label}: <strong>{fmtHMm(item.value as number)}</strong>
+                              <span style={{ fontSize: '18px', color:item.color, margin: '0 6px' }}>&rarr;</span>
+                              <strong>%{percent}</strong>
+                            </span>
+                          </div>
+                        );
+                      })}
+                      {/* {totalShiftHours <= 0 && (
                         <div style={{ display:'flex', alignItems:'center', gap:'8px', marginTop: '4px', paddingTop: '8px', borderTop: '1px solid #e5e7eb' }}>
                           <span style={{ width:16, height:16, background:'#2563eb', display:'inline-block', borderRadius:3 }}></span>
                           <span style={{ fontSize: '18px', color:'#2563eb' }}>&rarr;</span>
                           <span style={{ fontSize: '14px' }}>Çalışma Süresi: <strong>{fmtHM(operatingHours)}</strong></span>
                         </div>
-                      )}
+                      )} */}
                     </div>
                     {/* Seçili makine için ham event listesi */}
                     {(() => {
@@ -3921,17 +4100,6 @@ const AdminPanel: React.FC = () => {
                 const plannedHeight = (plannedQty / maxValue) * 100;
                 const actualHeight = (actualQty / maxValue) * 100;
                 const progressPercent = plannedQty > 0 ? (actualQty / plannedQty) * 100 : 0;
-                
-                // Debug için
-                console.log('📦 PAKETLEME ÇUBUK DEBUG:', {
-                  stationName: station.name,
-                  planned: plannedQty,
-                  actual: actualQty,
-                  maxValue: maxValue,
-                  plannedHeight: plannedHeight.toFixed(1) + '%',
-                  actualHeight: actualHeight.toFixed(1) + '%',
-                  'ÇUBUKLAR FARKLI MI?': plannedHeight !== actualHeight ? '✅ EVET' : '❌ HAYIR AYNI!'
-                });
                 
                 return (
                   <div key={station.id} style={{ 
@@ -4281,6 +4449,17 @@ const AdminPanel: React.FC = () => {
 
   return (
     <div className="admin-panel">
+      <button onClick={() => setShowMachineAssignModal(true)} style={{position:'absolute',top:16,right:16,zIndex:1000}}>Makine Ayarları</button>
+      {showMachineAssignModal && (
+        <div style={{position:'fixed',top:0,left:0,width:'100vw',height:'100vh',background:'#0008',display:'flex',alignItems:'center',justifyContent:'center',zIndex:1001}}>
+          <MachineSelectSettings
+            machines={machines.map(m => ({ id: m.id, name: m.name }))}
+            selectedMachineId={localAssignedMachineId}
+            onSelect={id => { handleAssignMachine(id); setShowMachineAssignModal(false); }}
+          />
+          <button onClick={() => setShowMachineAssignModal(false)} style={{position:'absolute',top:24,right:24,fontSize:24}}>✕</button>
+        </div>
+      )}
       <MachineStartWarnings showCloseButton />
       {/* Vardiya Ekle/Düzenle Modal */}
       {showShiftBreaksModal && (
@@ -4453,17 +4632,24 @@ const AdminPanel: React.FC = () => {
                   onClick={() => { 
                     setActiveTab('management'); 
                     setManagementSubTab('machine');
-                    // Makine yönetimi verileri gerekirse yüklenebilir
                   }}
                 >
                   🏭 Makine Yönetimi
+                </button>
+                <button 
+                  className={`submenu-nav-item ${managementSubTab === 'group' ? 'active' : ''}`}
+                  onClick={() => { 
+                    setActiveTab('management'); 
+                    setManagementSubTab('group');
+                  }}
+                >
+                  🏷️ Makine Grup Yönetimi
                 </button>
                 <button 
                   className={`submenu-nav-item ${managementSubTab === 'employee' ? 'active' : ''}`}
                   onClick={() => { 
                     setActiveTab('management'); 
                     setManagementSubTab('employee');
-                    // Çalışan yönetimi verileri gerekirse yüklenebilir
                   }}
                 >
                   👤 Çalışan Yönetimi
@@ -5243,7 +5429,8 @@ const MachineForm: React.FC<{
   machine: Machine | null;
   onSave: (data: any) => void;
   onCancel: () => void;
-}> = ({ machine, onSave, onCancel }) => {
+  groups: { id: number; name: string }[];
+}> = ({ machine, onSave, onCancel, groups }) => {
   const [formData, setFormData] = useState({
     name: machine?.name || '',
     code: machine?.code || '',
@@ -5256,12 +5443,30 @@ const MachineForm: React.FC<{
     plcFaultBitAddress: (machine as any)?.plcFaultBitAddress || '',
     scheduleStartDate: machine?.scheduleStartDate || '',
     scheduleEndDate: machine?.scheduleEndDate || '',
-    isPlannedToWork: typeof machine?.isPlannedToWork === 'boolean' ? machine.isPlannedToWork : true
+    isPlannedToWork: typeof machine?.isPlannedToWork === 'boolean' ? machine.isPlannedToWork : true,
+    groupId: (machine as any)?.groupId ?? (machine as any)?.GroupId ?? null
   });
+
+  // Yeni: Makineye atanmış sebepler
+  const [selectedReasonIds, setSelectedReasonIds] = useState<number[]>([]);
+
+  // Makine düzenleniyorsa mevcut atanmış sebepleri yükle
+  useEffect(() => {
+    if (machine && machine.id) {
+      fetch(`/api/machines/${machine.id}/reason-assignments`)
+        .then(res => res.json())
+        .then(data => {
+          // Hem reasonId hem machineReasonId kontrolü
+          setSelectedReasonIds(Array.isArray(data) ? data.map((a: any) => a.reasonId ?? a.machineReasonId) : []);
+        });
+    } else {
+      setSelectedReasonIds([]);
+    }
+  }, [machine]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    onSave(formData);
+    onSave({ ...formData, reasonIds: selectedReasonIds });
   };
 
   return (
@@ -5295,6 +5500,21 @@ const MachineForm: React.FC<{
                 required
               />
             </div>
+          </div>
+
+          <div className="form-group">
+            <label>Makine Grubu *</label>
+            <select
+              className="form-select"
+              value={formData.groupId ?? ''}
+              onChange={e => setFormData({ ...formData, groupId: e.target.value ? Number(e.target.value) : null })}
+              required
+            >
+              <option value="">Grup Seçiniz</option>
+              {groups.map(group => (
+                <option key={group.id} value={group.id}>{group.name}</option>
+              ))}
+            </select>
           </div>
 
           <div className="form-group">

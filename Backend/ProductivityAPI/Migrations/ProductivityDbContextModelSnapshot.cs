@@ -168,6 +168,9 @@ namespace ProductivityAPI.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
 
+                    b.Property<int?>("GroupId")
+                        .HasColumnType("int");
+
                     b.Property<bool>("IsActive")
                         .HasColumnType("bit");
 
@@ -224,6 +227,8 @@ namespace ProductivityAPI.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("GroupId");
+
                     b.ToTable("Machines");
                 });
 
@@ -263,6 +268,29 @@ namespace ProductivityAPI.Migrations
                     b.HasIndex("MachineId");
 
                     b.ToTable("MachineEvents");
+                });
+
+            modelBuilder.Entity("ProductivityAPI.Models.MachineGroup", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<int?>("ParentGroupId")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ParentGroupId");
+
+                    b.ToTable("MachineGroups");
                 });
 
             modelBuilder.Entity("ProductivityAPI.Models.MachineSession", b =>
@@ -750,6 +778,16 @@ namespace ProductivityAPI.Migrations
                     b.Navigation("Employee");
                 });
 
+            modelBuilder.Entity("ProductivityAPI.Models.Machine", b =>
+                {
+                    b.HasOne("ProductivityAPI.Models.MachineGroup", "Group")
+                        .WithMany("Machines")
+                        .HasForeignKey("GroupId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("Group");
+                });
+
             modelBuilder.Entity("ProductivityAPI.Models.MachineEvent", b =>
                 {
                     b.HasOne("ProductivityAPI.Models.Machine", "Machine")
@@ -759,6 +797,16 @@ namespace ProductivityAPI.Migrations
                         .IsRequired();
 
                     b.Navigation("Machine");
+                });
+
+            modelBuilder.Entity("ProductivityAPI.Models.MachineGroup", b =>
+                {
+                    b.HasOne("ProductivityAPI.Models.MachineGroup", "ParentGroup")
+                        .WithMany("SubGroups")
+                        .HasForeignKey("ParentGroupId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("ParentGroup");
                 });
 
             modelBuilder.Entity("ProductivityAPI.Models.MachineSession", b =>
@@ -884,6 +932,13 @@ namespace ProductivityAPI.Migrations
                     b.Navigation("PLCData");
 
                     b.Navigation("WorkSessions");
+                });
+
+            modelBuilder.Entity("ProductivityAPI.Models.MachineGroup", b =>
+                {
+                    b.Navigation("Machines");
+
+                    b.Navigation("SubGroups");
                 });
 
             modelBuilder.Entity("ProductivityAPI.Models.PackagingStation", b =>

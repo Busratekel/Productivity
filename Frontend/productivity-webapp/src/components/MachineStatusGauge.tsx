@@ -140,9 +140,18 @@ const MachineStatusGauge: React.FC<{ machineId: number }> = ({ machineId }) => {
         <b>
           {data.isRunning ? 'Çalışma Süresi:' : 'Duruş Süresi:'}
         </b>{' '}
-        {formatMinutesToHourMinute(
-          Math.round(data.isRunning ? data.runningDurationMinutes : data.stoppedDurationMinutes)
-        )}
+        {(() => {
+          const running = Math.round(data.runningDurationMinutes || 0);
+          const stopped = Math.round(data.stoppedDurationMinutes || 0);
+          const total = running + stopped;
+          if (data.isRunning) {
+            const percent = total > 0 ? ((running / total) * 100).toFixed(1) : '0';
+            return `${formatMinutesToHourMinute(running)} (%${percent})`;
+          } else {
+            const percent = total > 0 ? ((stopped / total) * 100).toFixed(1) : '0';
+            return `${formatMinutesToHourMinute(stopped)} (%${percent})`;
+          }
+        })()}
         <br />
         {/* Başlatılmadı uyarısı */}
         {typeof data.notStartedDuration === 'number' && data.notStartedDuration > 0 && (

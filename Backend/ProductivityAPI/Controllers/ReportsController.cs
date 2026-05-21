@@ -177,6 +177,44 @@ namespace ProductivityAPI.Controllers
                 var mSessions = machineSessions.Where(s => s.MachineId == m.Id).OrderBy(s => s.StartTime).ToList();
                 // Bu makineye ait MachineEvents (duruş sebepleri)
                 var mEvents = machineEvents.Where(e => e.MachineId == m.Id).OrderBy(e => e.StartTime).ToList();
+                var breakdownDetailsList = new List<BreakdownDetailDto>();
+
+                // --- YENİ: Vardiya başlangıcı ile ilk session arasındaki süreyi "Makine Başlatılmadı" olarak ekle ---
+                double extraMakineBaslatilmadiHours = 0.0;
+                if (shiftStart.HasValue && shiftEnd.HasValue)
+                {
+                    var vardiyaBaslangic = start.Date.Add(shiftStart.Value.ToTimeSpan());
+                    var vardiyaBitis = start.Date.Add(shiftEnd.Value.ToTimeSpan());
+                    if (vardiyaBitis <= vardiyaBaslangic) vardiyaBitis = vardiyaBitis.AddDays(1); // Gece vardiyası
+                    var ilkSession = mSessions.FirstOrDefault();
+                    if (ilkSession != null && ilkSession.StartTime > vardiyaBaslangic)
+                    {
+                        // Vardiya başlangıcı ile ilk session arasında session yoksa, bu süreyi ekle
+                        extraMakineBaslatilmadiHours = (ilkSession.StartTime - vardiyaBaslangic).TotalHours;
+                        if (extraMakineBaslatilmadiHours > 0.0001)
+                        {
+                            // Breakdown detaylarına ekle
+                            breakdownDetailsList.Add(new BreakdownDetailDto
+                            {
+                                Reason = "Makine Başlatılmadı",
+                                DurationHours = extraMakineBaslatilmadiHours
+                            });
+                        }
+                    }
+                    else if (ilkSession == null)
+                    {
+                        // Hiç session yoksa, tüm vardiya süresi "Makine Başlatılmadı"
+                        extraMakineBaslatilmadiHours = (vardiyaBitis - vardiyaBaslangic).TotalHours;
+                        if (extraMakineBaslatilmadiHours > 0.0001)
+                        {
+                            breakdownDetailsList.Add(new BreakdownDetailDto
+                            {
+                                Reason = "Makine Başlatılmadı",
+                                DurationHours = extraMakineBaslatilmadiHours
+                            });
+                        }
+                    }
+                }
 
                 // 1. OPERATING HOURS: Sadece Aktif session'lar
                 double operatingHours = 0;
@@ -261,7 +299,6 @@ namespace ProductivityAPI.Controllers
                 // 3. BREAKDOWN DETAILS: Event Type bazlı duruş süreleri
                 // VARDIYA VARSA: Sadece vardiya saatleri içindeki duruşları say
                 // VARDIYA YOKSA: Tüm periyot içindeki duruşları say
-                var breakdownDetailsList = new List<BreakdownDetailDto>();
                 foreach (var ev in mEvents)
                 {
                     var evStart = ev.StartTime;
@@ -299,6 +336,9 @@ namespace ProductivityAPI.Controllers
                             MachineEventType.OperatorMolasi => "Operatör Molası",
                             MachineEventType.UretimPlaniDegisikligi => "Üretim Planı Değişikliği",
                             MachineEventType.Tanımsız => "Tanımsız Duruş",
+                            MachineEventType.UrunDegisimi => "Ürün Değişimi",
+                            MachineEventType.Tikanma => "Tıkanma",
+                            MachineEventType.ElyafSarma => "Elyaf Sarma",
                             _ => "Bilinmeyen"
                         };
                         breakdownDetailsList.Add(new BreakdownDetailDto
@@ -332,7 +372,6 @@ namespace ProductivityAPI.Controllers
                             var sessionEnd = ms.EndTime ?? DateTime.Now;
                             var dStart = start.Date;
                             var dEnd = end.Date;
-                            double extra = 2.0 / 60.0; // 2 dakika saat cinsinden
                             if (!shiftStart.HasValue || !shiftEnd.HasValue) return 0;
                             for (var d = dStart; d <= dEnd; d = d.AddDays(1))
                             {
@@ -350,15 +389,15 @@ namespace ProductivityAPI.Controllers
                                 if (effEnd > effStart)
                                     total += (effEnd - effStart).TotalHours;
                             }
-                            // Her session'a +2 dakika ekle
-                            total += extra;
                             return total;
                         })
                     );
                     
                 var makineBaslatilmadiHours = makineBaslatilmadiByMachine.ContainsKey(m.Id) ? makineBaslatilmadiByMachine[m.Id] : 0.0;
-                 Console.WriteLine($" MachineId={m.Id}, SessionId={m.Id}, Makine Başlatılmadı Süresi: {makineBaslatilmadiHours:F2} saat");
-                // Makine Başlatılmadı dilimini sadece MachineSessions üzerinden breakdownDetails'a ekle
+                // Toplam makine başlatılmadı süresine vardiya başı ile ilk session arası da eklenir
+                makineBaslatilmadiHours += extraMakineBaslatilmadiHours;
+                Console.WriteLine($" MachineId={m.Id}, SessionId={m.Id}, Makine Başlatılmadı Süresi: {makineBaslatilmadiHours:F2} saat (ekstra: {extraMakineBaslatilmadiHours:F2})");
+                // Makine Başlatılmadı dilimini sadece MachineSessions üzerinden breakdownDetails'a ekle (ekstra süre zaten yukarıda eklendi)
                 if (makineBaslatilmadiHours > 0)
                 {
                     breakdownDetails.Add(new BreakdownDetailDto

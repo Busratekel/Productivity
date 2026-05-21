@@ -2,6 +2,7 @@ import React, { useEffect, useState, useRef } from "react";
 
 interface Warning {
   machineName: string;
+  machineId?: number | string;
   durationMinutes?: number; // yedek, eski API için
   makineBaslatilmadiHours?: number; // backend'den gelen makine başlatılamadı süresi (saat)
   employee?: string; // backend'den gelen çalışan adı
@@ -81,14 +82,33 @@ const MachineStartWarnings: React.FC<MachineStartWarningsProps> = ({ showCloseBu
     manualCloseTimeoutRef.current = window.setTimeout(() => setManualCloseCooldown(false), 5 * 60 * 1000);
   };
 
-  if (!showPopup || warnings.length === 0) return null;
 
-  // Süreyi saat:dakika olarak gösteren yardımcı fonksiyon
-  const formatDuration = (minutes: number) => {
-    const h = Math.floor(minutes / 60);
-    const m = Math.floor(minutes % 60);
-    return `${h > 0 ? h + ' saat ' : ''}${m} dakika`;
-  };
+  // Atanmış makineyi al
+  const assignedMachineId = localStorage.getItem('assignedMachineId');
+  
+
+  // Sadece atanmış makineye ait uyarıları filtrele
+  const filteredWarnings = React.useMemo(() => {
+    
+    if (!assignedMachineId) return [];
+    console.log('assignedMachineId', assignedMachineId);
+    return warnings.filter(w =>
+      String(w.machineId ?? w.machineName) === String(assignedMachineId)
+    );
+  }, [warnings, assignedMachineId]);
+  
+  // DEBUG: Uyarı listesini ve assignedMachineId'yi konsola yaz
+  useEffect(() => {
+  }, [assignedMachineId, warnings, filteredWarnings]);
+
+    if (!showPopup || filteredWarnings.length === 0) return null;
+
+    // Süreyi saat:dakika olarak gösteren yardımcı fonksiyon
+    const formatDuration = (minutes: number) => {
+      const h = Math.floor(minutes / 60);
+      const m = Math.floor(minutes % 60);
+      return `${h > 0 ? h + ' saat ' : ''}${m} dakika`;
+    };
 
   return (
     <div style={{
@@ -134,7 +154,7 @@ const MachineStartWarnings: React.FC<MachineStartWarningsProps> = ({ showCloseBu
             ✕
           </button>
         )}
-        {warnings.map((w, i) => (
+        {filteredWarnings.map((w, i) => (
           <div key={i} style={{ marginBottom: 48 }}>
             <div style={{ fontWeight: 900, fontSize: "3.2rem", letterSpacing: 1, marginBottom: 12, color: "#b00", textShadow: "0 2px 8px #fff, 0 0 2px #b003" }}>
               {w.machineName.toUpperCase()} MAKİNESİ

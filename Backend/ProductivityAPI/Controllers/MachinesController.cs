@@ -29,14 +29,26 @@ namespace ProductivityAPI.Controllers
         [HttpGet("{id}")]
         public async Task<ActionResult<Machine>> GetMachine(int id)
         {
-            var machine = await _context.Machines.FindAsync(id);
+            var machine = await _context.Machines
+                .Include(m => m.Group)
+                .FirstOrDefaultAsync(m => m.Id == id);
 
             if (machine == null)
             {
                 return NotFound();
             }
 
-            return machine;
+            // Grupta Name ile birlikte dön
+            return Ok(new {
+                machine.Id,
+                machine.Name,
+                machine.Code,
+                machine.Model,
+                machine.Description,
+                machine.IsActive,
+                machine.CreatedAt,
+                GroupName = machine.Group != null ? machine.Group.Name : null
+            });
         }
 
         // POST: api/machines
@@ -78,10 +90,10 @@ namespace ProductivityAPI.Controllers
             existing.PLCSpeedWordAddress = machine.PLCSpeedWordAddress;
             existing.scheduleEndDate = machine.scheduleEndDate;
             existing.scheduleStartDate = machine.scheduleStartDate;
+            existing.GroupId = machine.GroupId;
             // PLCFaultBitAddress sadece doluysa güncellenir
             if (!string.IsNullOrEmpty(machine.PLCFaultBitAddress))
                 existing.PLCFaultBitAddress = machine.PLCFaultBitAddress;
-            // Diğer alanlar da aynı şekilde eklenebilir
 
             _context.Entry(existing).State = EntityState.Modified;
 
