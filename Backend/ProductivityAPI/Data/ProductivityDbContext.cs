@@ -32,6 +32,8 @@ namespace ProductivityAPI.Data
         public DbSet<PackagingStation> PackagingStations { get; set; }
         public DbSet<EmployeeClockIn> EmployeeClockIns { get; set; }
         public DbSet<MachineGroup> MachineGroups { get; set; }
+        public DbSet<MachineShiftAssignment> MachineShiftAssignments { get; set; }
+        public DbSet<MachineBreakPolicy> MachineBreakPolicies { get; set; }
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -63,6 +65,10 @@ namespace ProductivityAPI.Data
                     .WithOne(sb => sb.Shift)
                     .HasForeignKey(sb => sb.ShiftId)
                     .OnDelete(DeleteBehavior.Cascade);
+                entity.HasMany(s => s.MachineShiftAssignments)
+                    .WithOne(msa => msa.Shift)
+                    .HasForeignKey(msa => msa.ShiftId)
+                    .OnDelete(DeleteBehavior.Cascade);
             });
             
             // ShiftBreak configuration
@@ -74,6 +80,40 @@ namespace ProductivityAPI.Data
                     .WithMany(s => s.ShiftBreaks)
                     .HasForeignKey(sb => sb.ShiftId)
                     .OnDelete(DeleteBehavior.Cascade);
+                entity.HasMany(sb => sb.MachineBreakPolicies)
+                    .WithOne(mbp => mbp.ShiftBreak)
+                    .HasForeignKey(mbp => mbp.ShiftBreakId)
+                    .OnDelete(DeleteBehavior.Cascade);
+            });
+
+            // MachineShiftAssignment configuration
+            modelBuilder.Entity<MachineShiftAssignment>(entity =>
+            {
+                entity.HasKey(msa => msa.Id);
+                entity.HasOne(msa => msa.Machine)
+                    .WithMany(m => m.MachineShiftAssignments)
+                    .HasForeignKey(msa => msa.MachineId)
+                    .OnDelete(DeleteBehavior.Cascade);
+                entity.HasOne(msa => msa.Shift)
+                    .WithMany(s => s.MachineShiftAssignments)
+                    .HasForeignKey(msa => msa.ShiftId)
+                    .OnDelete(DeleteBehavior.Cascade);
+                entity.HasIndex(msa => new { msa.MachineId, msa.ShiftId, msa.StartDate, msa.EndDate });
+            });
+
+            // MachineBreakPolicy configuration
+            modelBuilder.Entity<MachineBreakPolicy>(entity =>
+            {
+                entity.HasKey(mbp => mbp.Id);
+                entity.HasOne(mbp => mbp.Machine)
+                    .WithMany(m => m.MachineBreakPolicies)
+                    .HasForeignKey(mbp => mbp.MachineId)
+                    .OnDelete(DeleteBehavior.Cascade);
+                entity.HasOne(mbp => mbp.ShiftBreak)
+                    .WithMany(sb => sb.MachineBreakPolicies)
+                    .HasForeignKey(mbp => mbp.ShiftBreakId)
+                    .OnDelete(DeleteBehavior.Cascade);
+                entity.HasIndex(mbp => new { mbp.MachineId, mbp.ShiftBreakId }).IsUnique();
             });
 
             // WorkSession configuration

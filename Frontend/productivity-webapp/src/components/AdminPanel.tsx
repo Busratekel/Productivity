@@ -145,6 +145,25 @@ interface ShiftBreakFE {
   isActive: boolean;
 }
 
+interface MachineBreakPolicyRow {
+  shiftBreakId: number;
+  shiftId: number;
+  shiftName: string;
+  breakName: string;
+  startTime: string;
+  endTime: string;
+  includeInDenominator: boolean;
+}
+
+interface MachineShiftAssignmentRow {
+  id?: number;
+  shiftId: number;
+  shiftName: string;
+  startDate: string;
+  endDate: string;
+  isActive: boolean;
+}
+
 const AdminPanel: React.FC = () => {
   const [showMachineForm, setShowMachineForm] = useState(false);
   const [scheduleFetched, setScheduleFetched] = useState(false);
@@ -212,6 +231,15 @@ const AdminPanel: React.FC = () => {
   const [showNewBreakForm, setShowNewBreakForm] = useState(false);
   const [editBreakRows, setEditBreakRows] = useState<Record<number, { name: string; start: string; end: string }>>({});
   const [isSavingBreak, setIsSavingBreak] = useState(false);
+  const [showMachineBreakPolicyModal, setShowMachineBreakPolicyModal] = useState(false);
+  const [selectedMachineBreakPolicyMachine, setSelectedMachineBreakPolicyMachine] = useState<Machine | null>(null);
+  const [machineBreakPolicyRows, setMachineBreakPolicyRows] = useState<MachineBreakPolicyRow[]>([]);
+  const [savingMachineBreakPolicy, setSavingMachineBreakPolicy] = useState(false);
+  const [showMachineShiftModal, setShowMachineShiftModal] = useState(false);
+  const [selectedMachineShiftMachine, setSelectedMachineShiftMachine] = useState<Machine | null>(null);
+  const [machineShiftRows, setMachineShiftRows] = useState<MachineShiftAssignmentRow[]>([]);
+  const [machineShiftForm, setMachineShiftForm] = useState<{ shiftId: number | null; startDate: string; endDate: string }>({ shiftId: null, startDate: '', endDate: '' });
+  const [savingMachineShift, setSavingMachineShift] = useState(false);
 
 
   // Terzilik İstasyonları state'leri
@@ -290,6 +318,8 @@ const AdminPanel: React.FC = () => {
       .padStart(2, '0')}`;
   };
 
+  const formatHoursAsMinutes = (hours: number) => `${Math.max(0, Math.round(Number(hours || 0) * 60))} dk`;
+
   const startOfToday = () => {
     const d = new Date();
     d.setHours(0, 0, 0, 0);
@@ -318,9 +348,10 @@ const AdminPanel: React.FC = () => {
 
   const [groups, setGroups] = useState<{ id: number; name: string }[]>([]);
     useEffect(() => {
-      fetch('/api/machinegroups')
-        .then(res => res.json())
-        .then(data => setGroups(data));
+      fetch(`${API_BASE_URL}/machinegroups`)
+        .then(res => res.ok ? res.json() : [])
+        .then(data => setGroups(Array.isArray(data) ? data : []))
+        .catch(() => setGroups([]));
     }, []);
 
   // Gerçek zamanlı sayaç güncelleme (aktif oturumlardan tabloyu sıfırdan kur)
@@ -574,13 +605,13 @@ const AdminPanel: React.FC = () => {
   };
 
   // Mola yönetimi fonksiyonları
-  const loadAllShiftBreaks = async () => {
+  const loadAllShiftBreaks = async (): Promise<ShiftBreakFE[]> => {
     try {
       // Önce vardiyaları yükle
       const shiftsRes = await fetch('http://localhost:7001/api/shifts');
       if (!shiftsRes.ok) {
         setAllShiftBreaks([]);
-        return;
+        return [];
       }
       const shiftsData: any[] = await shiftsRes.json();
       
@@ -601,9 +632,166 @@ const AdminPanel: React.FC = () => {
         }
       }
       setAllShiftBreaks(allBreaks);
+      return allBreaks;
     } catch (e) {
       console.error('Molalar yüklenemedi:', e);
       setAllShiftBreaks([]);
+      return [];
+    }
+  };
+
+  const openMachineBreakPolicyModal = async (machine: Machine) => {
+    try {
+      const [breaks, shiftRes, policyRes] = await Promise.all([
+        loadAllShiftBreaks(),
+        fetch('http://localhost:7001/api/shifts'),
+        fetch(`${API_BASE_URL}/machinebreakpolicies/machine/${machine.id}`)
+      ]);
+
+      const shiftsData = shiftRes.ok ? await shiftRes.json() : [];
+      const existingPolicies = policyRes.ok ? await policyRes.json() : [];
+      const shiftNameMap = new Map<number, string>(shiftsData.map((s: any) => [s.id, s.name]));
+      const policyMap = new Map<number, any>(existingPolicies.map((p: any) => [p.shiftBreakId, p]));
+
+      setMachineBreakPolicyRows(
+        breaks
+          .filter((b): b is ShiftBreakFE & { id: number } => typeof b.id === 'number')
+          .map((b) => ({
+            shiftBreakId: b.id!,
+            shiftId: b.shiftId ?? 0,
+            shiftName: shiftNameMap.get(b.shiftId ?? 0) ?? 'Vardiya',
+            breakName: b.name,
+            startTime: b.startTime,
+            endTime: b.endTime,
+            includeInDenominator: policyMap.get(b.id!)?.includeInDenominator ?? true
+          }))
+      );
+
+      setSelectedMachineBreakPolicyMachine(machine);
+      setShowMachineBreakPolicyModal(true);
+    } catch (err) {
+      console.error('Makine mola politikaları yüklenemedi:', err);
+      setError('Makine mola politikaları yüklenemedi');
+    }
+  };
+
+  const openMachineShiftModal = async (machine: Machine) => {
+    try {
+      const [shiftRes, assignmentRes] = await Promise.all([
+        fetch('http://localhost:7001/api/shifts'),
+        fetch(`${API_BASE_URL}/machineshiftassignments/machine/${machine.id}`)
+      ]);
+
+      const shiftsData = shiftRes.ok ? await shiftRes.json() : [];
+      const existingAssignments = assignmentRes.ok ? await assignmentRes.json() : [];
+      const shiftNameMap = new Map<number, string>(shiftsData.map((s: any) => [s.id, s.name]));
+
+      setShifts(shiftsData);
+
+      setMachineShiftRows(
+        (existingAssignments || []).map((a: any) => ({
+          id: a.id,
+          shiftId: a.shiftId,
+          shiftName: shiftNameMap.get(a.shiftId) ?? a.shiftName ?? 'Vardiya',
+          startDate: a.startDate ? a.startDate.substring(0, 10) : '',
+          endDate: a.endDate ? a.endDate.substring(0, 10) : '',
+          isActive: a.isActive ?? true
+        }))
+      );
+
+      const latestActive = (existingAssignments || []).find((a: any) => a.isActive) || (existingAssignments || [])[0];
+      setMachineShiftForm({
+        shiftId: latestActive?.shiftId ?? null,
+        startDate: latestActive?.startDate ? latestActive.startDate.substring(0, 10) : '',
+        endDate: latestActive?.endDate ? latestActive.endDate.substring(0, 10) : ''
+      });
+
+      setSelectedMachineShiftMachine(machine);
+      setShowMachineShiftModal(true);
+    } catch (err) {
+      console.error('Makine vardiya atamaları yüklenemedi:', err);
+      setError('Makine vardiya atamaları yüklenemedi');
+    }
+  };
+
+  const saveMachineShiftAssignment = async () => {
+    if (!selectedMachineShiftMachine) return;
+    if (!machineShiftForm.shiftId) {
+      setError('Vardiya seçiniz');
+      return;
+    }
+    if (!machineShiftForm.startDate || !machineShiftForm.endDate) {
+      setError('Başlangıç ve bitiş tarihi gerekli');
+      return;
+    }
+
+    setSavingMachineShift(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/machineshiftassignments/machine/${selectedMachineShiftMachine.id}/replace-current`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          shiftId: machineShiftForm.shiftId,
+          startDate: machineShiftForm.startDate,
+          endDate: machineShiftForm.endDate,
+          isActive: true
+        })
+      });
+
+      if (!res.ok) {
+        throw new Error(await res.text());
+      }
+
+      const data = await res.json();
+      setMachineShiftRows(
+        (data || []).map((a: any) => ({
+          id: a.id,
+          shiftId: a.shiftId,
+          shiftName: a.shiftName,
+          startDate: a.startDate ? a.startDate.substring(0, 10) : '',
+          endDate: a.endDate ? a.endDate.substring(0, 10) : '',
+          isActive: a.isActive ?? true
+        }))
+      );
+
+      setSuccess('Makine vardiya ataması kaydedildi');
+      setShowMachineShiftModal(false);
+      setSelectedMachineShiftMachine(null);
+    } catch (err: any) {
+      setError(err?.message || 'Makine vardiya ataması kaydedilemedi');
+    } finally {
+      setSavingMachineShift(false);
+    }
+  };
+
+  const saveMachineBreakPolicies = async () => {
+    if (!selectedMachineBreakPolicyMachine) return;
+
+    setSavingMachineBreakPolicy(true);
+    try {
+      const payload = machineBreakPolicyRows.map(row => ({
+        shiftBreakId: row.shiftBreakId,
+        includeInDenominator: row.includeInDenominator,
+        isActive: true
+      }));
+
+      const res = await fetch(`${API_BASE_URL}/machinebreakpolicies/machine/${selectedMachineBreakPolicyMachine.id}/bulk`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+
+      if (!res.ok) {
+        throw new Error(await res.text());
+      }
+
+      setSuccess('Makine mola politikaları kaydedildi');
+      setShowMachineBreakPolicyModal(false);
+      setSelectedMachineBreakPolicyMachine(null);
+    } catch (err: any) {
+      setError(err?.message || 'Makine mola politikaları kaydedilemedi');
+    } finally {
+      setSavingMachineBreakPolicy(false);
     }
   };
 
@@ -1162,6 +1350,9 @@ const AdminPanel: React.FC = () => {
   const [machineChartFaultFilter, setMachineChartFaultFilter] = useState<'include' | 'exclude'>('include');
   const [productionOrderChartData, setProductionOrderChartData] = useState<ProductionOrder[]>([]);
   const [machineChartEvents, setMachineChartEvents] = useState<any[]>([]);
+  const [showDowntimeDrilldown, setShowDowntimeDrilldown] = useState(false);
+  const [shiftStatus, setShiftStatus] = useState<{ shiftStart: number | null; shiftEnd: number | null }>({ shiftStart: null, shiftEnd: null });
+  const [nowTick, setNowTick] = useState<number>(Date.now());
 
   const fetchReports = async () => {
     try {
@@ -1225,6 +1416,28 @@ const AdminPanel: React.FC = () => {
     }
   }, [activeTab, activeReportSubTab, reportStart, reportEnd]);
 
+  useEffect(() => {
+    const loadShiftStatus = async () => {
+      try {
+        const res = await fetch('http://localhost:7001/api/dashboard/shift-status');
+        if (!res.ok) return;
+        const data = await res.json();
+        setShiftStatus({
+          shiftStart: typeof data.shiftStart === 'number' ? data.shiftStart : Number(data.shiftStart),
+          shiftEnd: typeof data.shiftEnd === 'number' ? data.shiftEnd : Number(data.shiftEnd)
+        });
+      } catch {
+        // noop
+      }
+    };
+    loadShiftStatus();
+  }, []);
+
+  useEffect(() => {
+    const interval = window.setInterval(() => setNowTick(Date.now()), 1000);
+    return () => window.clearInterval(interval);
+  }, []);
+
   const renderReportsTab = () => (
     <div className="admin-content-section">
 
@@ -1246,12 +1459,12 @@ const AdminPanel: React.FC = () => {
               <thead>
                 <tr>
                   <th>Makine</th>
-                  <th>Vardiya Süresi (Net)</th>
+                  <th>Vardiya Süresi (dk)</th>
                   <th>Makine Başlatılmadı</th>
                   <th>Hedef Üretim</th>
                   <th>Gerçek Üretim</th>
-                  <th>Çalışma Saati</th>
-                  <th>Duruş Süresi</th>
+                  <th>Çalışma Dakikası</th>
+                  <th>Duruş Dakikası</th>
                   <th>Toplam Çalışan</th>
                   <th>Aktif Çalışan</th>
                   <th>Kapasite Kullanımı %</th>
@@ -1271,21 +1484,20 @@ const AdminPanel: React.FC = () => {
                       fontSize:'16px',
                       boxShadow:'0 2px 8px rgba(185,28,28,0.08)'
                     }}>
-                      {`⚠️ ${r.machineName} veya ${r.activeEmployees} bağlı olduğu makinede 1 saatten uzun süredir başlatılmadı! Lütfen kontrol edin.`}
+                      {`⚠️ ${r.machineName} veya ${r.activeEmployees} bağlı olduğu makinede 60 dakikadan uzun süredir başlatılmadı! Lütfen kontrol edin.`}
                     </div>
                   )}
-                  const fmtHM = (h:number) => { const hrs = Math.floor(h); const mins = Math.round((h - hrs) * 60); return hrs > 0 ? `${hrs} s ${mins} dk` : `${mins} dk`; };
                   const shiftHours = Number(r.totalShiftHours || 0);
                   const capacityPercent = Number(r.capacityUtilizationPercent ?? (r.targetProduction > 0 ? (r.actualProduction / r.targetProduction) * 100 : 0));
            
                   const cells = [
                     <td key="n">{r.machineName}</td>,
-                    <td key="sh">{shiftHours > 0 ? fmtHM(shiftHours) : '-'}</td>,
-                    <td key="mb">{r.makineBaslatilmadiHours ? fmtHM(r.makineBaslatilmadiHours) : '-'}</td>,
+                    <td key="sh">{shiftHours > 0 ? formatHoursAsMinutes(shiftHours) : '-'}</td>,
+                    <td key="mb">{r.makineBaslatilmadiHours ? formatHoursAsMinutes(r.makineBaslatilmadiHours) : '-'}</td>,
                     <td key="tp">{r.targetProduction}</td>,
                     <td key="ap">{r.actualProduction}</td>,
-                    <td key="op">{(() => {const h=Math.floor(r.effectiveHours);const m=Math.round((r.effectiveHours-h)*60);return h>0?`${h} saat ${m} dk`:`${m} dk`;})()}</td>,
-                    <td key="bd">{(() => {const h=Math.floor(r.breakdownHours);const m=Math.round((r.breakdownHours-h)*60);return h>0?`${h} saat ${m} dk`:`${m} dk`;})()}</td>,
+                    <td key="op">{formatHoursAsMinutes(r.effectiveHours)}</td>,
+                    <td key="bd">{formatHoursAsMinutes(r.breakdownHours)}</td>,
                     <td key="de">{r.distinctEmployees}</td>,
                     <td key="ae">{r.activeEmployees || 0}</td>,
                     <td key="cap">{r.targetProduction > 0 ? `${capacityPercent.toFixed(1)}%` : '-'}</td>,
@@ -1319,7 +1531,7 @@ const AdminPanel: React.FC = () => {
               <thead>
                 <tr>
                   <th>Çalışan</th>
-                  <th>Vardiya Süresi (Net)</th>
+                  <th>Vardiya Süresi</th>
                   <th>Makine Başlatılmadı</th>
                   <th>Toplam Çalışma Süresi</th>
                   <th>Toplam Mola Süresi</th>
@@ -1675,7 +1887,6 @@ const AdminPanel: React.FC = () => {
         isPlannedToWork,
         scheduleId,
         groupId,
-        reasonIds,
         ...machinePayload
       } = formData;
       // plcRack ve plcSlot'u her zaman sayı olarak gönder
@@ -1717,15 +1928,6 @@ const AdminPanel: React.FC = () => {
         // Yeni makine ise id'yi response'dan al
         const created = await response.json();
         machineId = created.id;
-      }
-
-      // Sebep atamalarını kaydet (POST, düz dizi)
-      if (Array.isArray(reasonIds) && machineId) {
-        await fetch(`/api/machines/${machineId}/reason-assignments`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(reasonIds)
-        });
       }
 
       setSuccess(editingMachine ? 'Makine güncellendi' : 'Makine oluşturuldu');
@@ -2374,6 +2576,20 @@ const AdminPanel: React.FC = () => {
                     <td><code>{(machine as any).plcFaultBitAddress || '-'}</code></td>
                     <td>
                       <button 
+                        className="btn btn-sm btn-secondary"
+                        onClick={() => openMachineShiftModal(machine)}
+                        style={{ marginRight: '4px', padding: '4px 8px', fontSize: '0.78rem', lineHeight: 1.1, borderRadius: '6px' }}
+                      >
+                        📅 Vardiya Atama
+                      </button>
+                      <button 
+                        className="btn btn-sm btn-secondary"
+                        onClick={() => openMachineBreakPolicyModal(machine)}
+                        style={{ marginRight: '4px', padding: '4px 8px', fontSize: '0.78rem', lineHeight: 1.1, borderRadius: '6px' }}
+                      >
+                        🕒 Mola/Duruş Ayarı
+                      </button>
+                      <button 
                         className="btn btn-sm btn-primary"
                         onClick={() => {
                           setEditingMachine({
@@ -2384,13 +2600,14 @@ const AdminPanel: React.FC = () => {
                           });
                           setShowMachineForm(true);
                         }}
-                        style={{ marginRight: '5px' }}
+                        style={{ marginRight: '4px', padding: '4px 8px', fontSize: '0.78rem', lineHeight: 1.1, borderRadius: '6px' }}
                       >
                         ✏️ Düzenle
                       </button>
                       <button 
                         className="btn btn-sm btn-danger"
                         onClick={() => deleteMachine(machine.id)}
+                        style={{ marginTop:'4px', padding: '4px 10px', fontSize: '0.78rem', lineHeight: 1.1, borderRadius: '6px' }}
                       >
                         🗑️ Sil
                       </button>
@@ -2407,6 +2624,187 @@ const AdminPanel: React.FC = () => {
               onCancel={() => { setShowMachineForm(false); setEditingMachine(null); }}
               groups={groups}
             />
+          )}
+          {showMachineBreakPolicyModal && selectedMachineBreakPolicyMachine && (
+            <div className="modal-overlay" onClick={() => { setShowMachineBreakPolicyModal(false); setSelectedMachineBreakPolicyMachine(null); }}>
+              <div className="modal-content" style={{ maxWidth: '980px' }} onClick={(e) => e.stopPropagation()}>
+                <h3>🕒 {selectedMachineBreakPolicyMachine.name} - Mola/Duruş Ayarı</h3>
+                <p style={{ marginTop: '0.5rem', color: '#666' }}>
+                  Bu ayar, molayı planlı duruş olarak takip etmek için kullanılır. Verimlilik paydası vardiya süresidir.
+                </p>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginTop: '1rem' }}>
+                  <div style={{ border: '1px solid #d0d7de', borderRadius: '8px', padding: '12px', background: '#f8fafc' }}>
+                    <div style={{ fontWeight: 700, marginBottom: '4px' }}>Mola Dahil</div>
+                    <div style={{ color: '#555', fontSize: '0.92rem' }}>
+                      Bu molada makine çalışabiliyorsa veya bu süreyi üretim bütçesine dahil etmek istiyorsan bu seçeneği açık bırak.
+                    </div>
+                  </div>
+                  <div style={{ border: '1px solid #d0d7de', borderRadius: '8px', padding: '12px', background: '#fff7ed' }}>
+                    <div style={{ fontWeight: 700, marginBottom: '4px' }}>Mola Dahil Değil</div>
+                    <div style={{ color: '#555', fontSize: '0.92rem' }}>
+                      Bu molada üretim beklemiyorsan ve süreyi planlı duruş olarak ayırmak istiyorsan işareti kaldır.
+                    </div>
+                  </div>
+                </div>
+
+                <div className="table-container" style={{ maxHeight: '55vh', overflowY: 'auto', marginTop: '1rem' }}>
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Vardiya</th>
+                        <th>Mola</th>
+                        <th>Saat</th>
+                        <th>Mola Durumu</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {machineBreakPolicyRows.length > 0 ? machineBreakPolicyRows.map(row => (
+                        <tr key={row.shiftBreakId}>
+                          <td>{row.shiftName}</td>
+                          <td><strong>{row.breakName}</strong></td>
+                          <td>{row.startTime.substring(0, 5)} - {row.endTime.substring(0, 5)}</td>
+                          <td style={{ textAlign: 'center' }}>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '0.9rem' }}>
+                            <input
+                              type="checkbox"
+                              checked={row.includeInDenominator}
+                              onChange={(e) => setMachineBreakPolicyRows(prev => prev.map(item => (
+                                item.shiftBreakId === row.shiftBreakId
+                                  ? { ...item, includeInDenominator: e.target.checked }
+                                  : item
+                              )))}
+                            />
+                              <span>{row.includeInDenominator ? 'Mola Dahil' : 'Mola Dahil Değil'}</span>
+                            </span>
+                          </td>
+                        </tr>
+                      )) : (
+                        <tr>
+                          <td colSpan={4} style={{ textAlign: 'center', color: '#666' }}>
+                            Tanımlı vardiya molası bulunamadı.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div style={{ display: 'flex', gap: '10px', marginTop: '1rem' }}>
+                  <button
+                    className="btn btn-primary"
+                    onClick={saveMachineBreakPolicies}
+                    disabled={savingMachineBreakPolicy}
+                    style={{ flex: 1 }}
+                  >
+                    {savingMachineBreakPolicy ? 'Kaydediliyor...' : 'Kaydet'}
+                  </button>
+                  <button
+                    className="btn btn-secondary"
+                    onClick={() => { setShowMachineBreakPolicyModal(false); setSelectedMachineBreakPolicyMachine(null); }}
+                    style={{ flex: 1 }}
+                  >
+                    İptal
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+          {showMachineShiftModal && selectedMachineShiftMachine && (
+            <div className="modal-overlay" onClick={() => { setShowMachineShiftModal(false); setSelectedMachineShiftMachine(null); }}>
+              <div className="modal-content" style={{ maxWidth: '980px' }} onClick={(e) => e.stopPropagation()}>
+                <h3>📅 {selectedMachineShiftMachine.name} - Vardiya Atama</h3>
+                <p style={{ marginTop: '0.5rem', color: '#666' }}>
+                  Bu atama, makinenin hangi vardiyada çalışacağını belirler. İlgili vardiyanın molaları raporda otomatik kullanılır.
+                </p>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '12px', marginTop: '1rem' }}>
+                  <div>
+                    <label style={{ display: 'block', marginBottom: '5px', fontSize: '0.85rem', fontWeight: 500 }}>Vardiya</label>
+                    <select
+                      className="form-input"
+                      value={machineShiftForm.shiftId ?? ''}
+                      onChange={(e) => setMachineShiftForm(prev => ({ ...prev, shiftId: e.target.value ? Number(e.target.value) : null }))}
+                      style={{ width: '100%' }}
+                    >
+                      <option value="">Vardiya Seçin</option>
+                      {shifts.map(shift => (
+                        <option key={shift.id} value={shift.id}>
+                          {shift.name} ({shift.startTime.substring(0, 5)} - {shift.endTime.substring(0, 5)})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', marginBottom: '5px', fontSize: '0.85rem', fontWeight: 500 }}>Başlangıç Tarihi</label>
+                    <input
+                      type="date"
+                      className="form-input"
+                      value={machineShiftForm.startDate}
+                      onChange={(e) => setMachineShiftForm(prev => ({ ...prev, startDate: e.target.value }))}
+                      style={{ width: '100%' }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', marginBottom: '5px', fontSize: '0.85rem', fontWeight: 500 }}>Bitiş Tarihi</label>
+                    <input
+                      type="date"
+                      className="form-input"
+                      value={machineShiftForm.endDate}
+                      onChange={(e) => setMachineShiftForm(prev => ({ ...prev, endDate: e.target.value }))}
+                      style={{ width: '100%' }}
+                    />
+                  </div>
+                </div>
+
+                <div className="table-container" style={{ maxHeight: '32vh', overflowY: 'auto', marginTop: '1rem' }}>
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Durum</th>
+                        <th>Vardiya</th>
+                        <th>Başlangıç</th>
+                        <th>Bitiş</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {machineShiftRows.length > 0 ? machineShiftRows.map(row => (
+                        <tr key={row.id ?? `${row.shiftId}-${row.startDate}`}>
+                          <td>{row.isActive ? 'Aktif' : 'Pasif'}</td>
+                          <td><strong>{row.shiftName}</strong></td>
+                          <td>{row.startDate || '-'}</td>
+                          <td>{row.endDate || '-'}</td>
+                        </tr>
+                      )) : (
+                        <tr>
+                          <td colSpan={4} style={{ textAlign: 'center', color: '#666' }}>
+                            Atanmış vardiya bulunamadı.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div style={{ display: 'flex', gap: '10px', marginTop: '1rem' }}>
+                  <button
+                    className="btn btn-primary"
+                    onClick={saveMachineShiftAssignment}
+                    disabled={savingMachineShift}
+                    style={{ flex: 1 }}
+                  >
+                    {savingMachineShift ? 'Kaydediliyor...' : 'Kaydet'}
+                  </button>
+                  <button
+                    className="btn btn-secondary"
+                    onClick={() => { setShowMachineShiftModal(false); setSelectedMachineShiftMachine(null); }}
+                    style={{ flex: 1 }}
+                  >
+                    İptal
+                  </button>
+                </div>
+              </div>
+            </div>
           )}
         </div>
       )}
@@ -2435,7 +2833,7 @@ const AdminPanel: React.FC = () => {
               <div style={{ padding: '0.75rem', background: '#f8f9fa', borderRadius: '6px', marginBottom: '0.75rem' }}>
                 <h4 style={{ fontSize: '0.95rem', marginBottom: '0.5rem' }}>🕐 Molalar (Yemek, Çay vb.)</h4>
                 <p style={{ fontSize: '0.8rem', color: '#666', marginBottom: '0.75rem' }}>
-                  Bu molalar vardiya süresinden çıkarılır. Örnek: 10 saat vardiya - 1 saat mola = 9 saat net çalışma
+                  Bu molalar vardiya süresi içinde ayrı kayıt olarak takip edilir. Örnek: 10 saat vardiya içinde 1 saat mola, hesapta ayrı bir zaman bloğudur.
                 </p>
                 
                 {shiftBreaks.length > 0 && (
@@ -2602,8 +3000,10 @@ const AdminPanel: React.FC = () => {
                           </>
                         ) : (
                           <>
-                            <button className="btn btn-sm btn-primary" onClick={() => startEditShift(s)} style={{ marginRight: '5px' }}>✏️ Düzenle</button>
-                            <button className="btn btn-sm btn-danger" onClick={() => deleteShift(s.id)}>🗑️ Sil</button>
+                            <button className="btn btn-sm btn-primary" onClick={() => startEditShift(s)}style={{ marginTop:'4px', padding: '4px 10px', fontSize: '0.78rem', lineHeight: 1.1, borderRadius: '6px' }}>✏️ Düzenle</button>
+
+
+                            <button className="btn btn-sm btn-danger" onClick={() => deleteShift(s.id)} style={{ marginTop:'4px', padding: '4px 10px', fontSize: '0.78rem', lineHeight: 1.1, borderRadius: '6px' }}>🗑️ Sil</button>
                           </>
                         )}
                       </td>
@@ -2779,7 +3179,7 @@ const AdminPanel: React.FC = () => {
                                 className="btn btn-sm btn-primary"
                                 onClick={() => saveBreak(breakItem.id!)}
                                 disabled={isSavingBreak}
-                                style={{ marginRight: '5px' }}
+                                style={{ marginTop:'4px', padding: '4px 10px', fontSize: '0.78rem', lineHeight: 1.1, borderRadius: '6px' }}
                               >
                                 Kaydet
                               </button>
@@ -2795,13 +3195,14 @@ const AdminPanel: React.FC = () => {
                               <button
                                 className="btn btn-sm btn-primary"
                                 onClick={() => startEditBreak(breakItem)}
-                                style={{ marginRight: '5px' }}
+                                style={{ marginTop:'4px', padding: '4px 10px', fontSize: '0.78rem', lineHeight: 1.1, borderRadius: '6px' }}
                               >
                                 ✏️ Düzenle
                               </button>
                               <button
                                 className="btn btn-sm btn-danger"
                                 onClick={() => deleteShiftBreak(breakItem.id!)}
+                                style={{ marginTop:'4px', padding: '4px 10px', fontSize: '0.78rem', lineHeight: 1.1, borderRadius: '6px' }}
                               >
                                 🗑️ Sil
                               </button>
@@ -3564,9 +3965,8 @@ const AdminPanel: React.FC = () => {
           {/* Legend Açıklama Kutusu */}
           <div style={{ background: '#f1f5f9', border: '1px solid #cbd5e1', borderRadius: 8, padding: '12px 16px', margin: '12px 0', fontSize: 13, color: '#334155', maxWidth: 600 }}>
             <ul style={{ margin: '8px 0 0 0', padding: '0 0 0 18px' }}>
-              <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#6366f1', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Net Vardiya Süresi:</b> Vardiya başlangıcı ile bitişi arasındaki toplam süreden, tanımlı molaların çıkarılmasıyla elde edilen net çalışma süresidir. Makinenin/çalışanın teorik olarak çalışabileceği toplam süreyi gösterir.</li>
+              <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#6366f1', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Vardiya Süresi:</b> Vardiya başlangıcı ile bitişi arasındaki toplam süredir. Makinenin/çalışanın ölçüm yaptığı zaman bloğunu gösterir.</li>
               {/* <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#2563eb', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Çalışma Süresi:</b> Vardiya yoksa makinenin gerçekten aktif olarak çalıştığı toplam süredir.</li> */}
-              <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#16a34a', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Etkin Çalışma:</b> Makinenin üretimde molalar çıkmış,aktif olarak çalıştığı süre.</li>
               <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#fbbf24', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Tanımsız Duruş:</b> Nedeni belirlenemeyen veya sisteme girilmemiş duruşlar.</li>
               <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#5e094b', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Makine Başlatılmadı:</b> Vardiya başında makinenin hiç başlatılmadığı süre.</li>
             </ul>
@@ -3653,16 +4053,8 @@ const AdminPanel: React.FC = () => {
                 const toplamDurus = breakdownTotal + makineBaslatilmadiHours ;
                 const size = 240; const stroke = 22; const radius = (size - stroke) / 2;
 
-                const fmtHM = (h:number) => { const hrs = Math.floor(h); const mins = Math.round((h - hrs) * 60); return hrs > 0 ? `${hrs} s ${mins} dk` : `${mins} dk`; };
-
-                const fmtHMm = (min:number) => {
-                  const total = Number(min||0);
-                  const h = Math.floor(total / 60);
-                  const m = total % 60;
-                  // 0.0 veya 0.00 gibi ondalıklı değerleri düz 0 yap
-                  const mFormatted = m === 0 ? 0 : Math.round(m);
-                  return h ? `${h} s ${mFormatted} dk` : `${mFormatted} dk`;
-                };
+                const fmtHM = (h:number) => `${Math.max(0, Math.round(Number(h || 0) * 60))} dk`;
+                const fmtHMm = (min:number) => `${Math.max(0, Math.round(Number(min || 0)))} dk`;
 
                 // --- breakdownDetails + Etkin Çalışma + Boş Süre ---
                 const reasonColorsRaw: Record<string, string> = {
@@ -3775,11 +4167,41 @@ const AdminPanel: React.FC = () => {
                 // Pie toplamını legend üzerinden dakika bazında hesapla
                 const totalPieMin = legendItems.reduce((a,c)=> a + Number(c.value||0), 0);
 
+                const now = new Date(nowTick);
+                const getElapsedShiftHours = () => {
+                  if (shiftStatus.shiftStart == null || shiftStatus.shiftEnd == null) return 0;
+                  const start = Number(shiftStatus.shiftStart);
+                  const end = Number(shiftStatus.shiftEnd);
+                  const currentHour = now.getHours() + (now.getMinutes() / 60) + (now.getSeconds() / 3600);
+                  let elapsed = 0;
+                  if (start < end) {
+                    if (currentHour <= start) elapsed = 0;
+                    else if (currentHour >= end) elapsed = end - start;
+                    else elapsed = currentHour - start;
+                  } else {
+                    const wrappedCurrent = currentHour < start ? currentHour + 24 : currentHour;
+                    const wrappedEnd = end + 24;
+                    if (wrappedCurrent <= start) elapsed = 0;
+                    else if (wrappedCurrent >= wrappedEnd) elapsed = wrappedEnd - start;
+                    else elapsed = wrappedCurrent - start;
+                  }
+                  return Math.max(0, elapsed);
+                };
+
+                const elapsedShiftHours = Math.min(totalShiftHours, getElapsedShiftHours());
+                const todayKey = new Date().toISOString().slice(0, 10);
+                const isLiveRange = reportStart === todayKey && reportEnd === todayKey;
+                const vardiyaVerimliligi = avgEffPercent;
+                const canliVerimlilik = isLiveRange && elapsedShiftHours > 0
+                  ? Math.max(0, Math.min(100, (operatingHours / elapsedShiftHours) * 100))
+                  : null;
+                const downtimeDrilldownItems = legendItems.filter((item:any) => item.label !== 'Etkin Çalışma' && Number(item.value || 0) > 0);
+
                 return (
-                  <div style={{ display:'flex', alignItems:'flex-start', gap:'40px', flexWrap:'wrap', justifyContent: 'center', padding: '20px' }}>
+                  <div className="machine-efficiency-layout">
 
                     {/* Pie chart ve legend sol tarafta */}
-                    <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center' }}>
+                    <div className="machine-efficiency-chart">
                       <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
                         {/* Arka plan çemberi */}
                         <circle cx={size/2} cy={size/2} r={radius} stroke="#e5e7eb" strokeWidth={stroke} fill="none" />
@@ -3823,12 +4245,12 @@ const AdminPanel: React.FC = () => {
                             </>
                           );
                         })()}
-                        <text x={size/2} y={size/2} dominantBaseline="middle" textAnchor="middle" fontSize="20" fontWeight="700">%{avgEffPercent.toFixed(1)}</text>
+                        <text x={size/2} y={size/2} dominantBaseline="middle" textAnchor="middle" fontSize="20" fontWeight="700">%{vardiyaVerimliligi.toFixed(1)}</text>
                       </svg>
                     </div>
 
                     {/* Sağda kutular alt alta ve daha şık */}
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '18px', minWidth: 260, marginLeft: 0 }}>
+                    {/* <div style={{ display: 'flex', flexDirection: 'column', gap: '18px', minWidth: 260, marginLeft: 0 }}>
                       <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 16, padding: '24px 28px', boxShadow: '0 2px 12px 0 rgba(16,30,54,0.04)' }}>
                         <div style={{ fontWeight: 700, fontSize: 18, marginBottom: 12, color: '#374151', letterSpacing: '-0.5px' }}>Toplam Duruş Süresi</div>
                         <div style={{ fontSize: 34, fontWeight: 800, color: '#ef4444', marginBottom: 6, letterSpacing: '-1px' }}>
@@ -3843,42 +4265,84 @@ const AdminPanel: React.FC = () => {
                         </div>
                         <div style={{ fontSize: 14, color: '#64748b', fontWeight: 500 }}>Makinenin sinyal geldiği süre boyunca toplam çalışma süresi</div>
                       </div>
-
-                    </div>
+                    </div> */}
                     
                     
-                    <div style={{ display:'grid', gap:'8px', minWidth: 280 }}>
+                    <div className="machine-efficiency-stats">
                       {totalShiftHours > 0 && (
-                        <div style={{ display:'flex', alignItems:'center', gap:'8px', paddingBottom: '8px', borderBottom: '1px solid #e5e7eb' }}>
+                        <div style={{ display:'flex', alignItems:'center', gap:'8px' }}>
                           <span style={{ width:16, height:16, background:'#6366f1', display:'inline-block', borderRadius:3 }}></span>
                           <span style={{ fontSize: '18px', color:'#6366f1' }}>&rarr;</span>
-                          <span style={{ fontSize: '14px', fontWeight: '600' }}>Vardiya Süresi (Net): <strong>{fmtHM(totalShiftHours)}</strong></span>
+                          <span style={{ fontSize: '14px', fontWeight: '600' }}>Vardiya Süresi (dk): <strong>{fmtHM(totalShiftHours)}</strong></span>
                         </div>
                       )}
-                      {legendItems.map((item, i) => {
-                        const percent = totalPieMin > 0 ? ((item.value / totalPieMin) * 100).toFixed(1) : '0';
-                        return (
-                          <div key={i} style={{ display:'flex', alignItems:'center', gap:'8px' }}>
-                            <span style={{ width:16, height:16, background:item.color, display:'inline-block', borderRadius:3 }}></span>
-                            <span style={{ fontSize: '18px', color:item.color }}>&rarr;</span>
-                            <span style={{ fontSize: '14px' }}>{item.label}: <strong>{fmtHMm(item.value as number)}</strong>
-                              <span style={{ fontSize: '18px', color:item.color, margin: '0 6px' }}>&rarr;</span>
-                              <strong>%{percent}</strong>
-                            </span>
-                          </div>
-                        );
-                      })}
+                      <div style={{ display:'flex', alignItems:'center', gap:'8px' }}>
+                        <span style={{ width:16, height:16, background:'#0ea5e9', display:'inline-block', borderRadius:3 }}></span>
+                        <span style={{ fontSize: '18px', color:'#0ea5e9' }}>&rarr;</span>
+                        <span style={{ fontSize: '14px', fontWeight: '600' }}>Geçen Süre (Canlı, dk): <strong>{fmtHM(elapsedShiftHours)}</strong></span>
+                      </div>
+                      <div style={{ height: '3px', background: '#cbd5e1', borderRadius: 999, margin: '2px 0 6px 0' }}></div>
+                      <div style={{ display:'flex', alignItems:'center', gap:'8px' }}>
+                        <span style={{ width:16, height:16, background:'#16a34a', display:'inline-block', borderRadius:3 }}></span>
+                        <span style={{ fontSize: '18px', color:'#16a34a' }}>&rarr;</span>
+                        <span style={{ fontSize: '14px' }}>Toplam Çalışma: <strong>{fmtHMm(Math.round(operatingHours * 60))}</strong></span>
+                      </div>
+                      <div style={{ display:'flex', alignItems:'center', gap:'8px' }}>
+                        <span style={{ width:16, height:16, background:'#8b5cf6', display:'inline-block', borderRadius:3 }}></span>
+                        <span style={{ fontSize: '18px', color:'#8b5cf6' }}>&rarr;</span>
+                        <span style={{ fontSize: '14px', fontWeight: '600' }}>
+                          Vardiya Verimliliği (Rapor): <strong>%{vardiyaVerimliligi.toFixed(1)}</strong>
+                        </span>
+                      </div>
+                      <div style={{ display:'flex', alignItems:'center', gap:'8px' }}>
+                        <span style={{ width:16, height:16, background:'#14b8a6', display:'inline-block', borderRadius:3 }}></span>
+                        <span style={{ fontSize: '18px', color:'#14b8a6' }}>&rarr;</span>
+                        <span style={{ fontSize: '14px', fontWeight: '600' }}>
+                          Anlık Verimlilik (Canlı): <strong>{canliVerimlilik == null ? '-' : `%${canliVerimlilik.toFixed(1)}`}</strong>
+                        </span>
+                      </div>
+                      <button
+                        className="machine-downtime-toggle"
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => setShowDowntimeDrilldown(prev => !prev)}
+                        style={{
+                          background:'transparent',
+                          border:'none',
+                          color:'#7f1d1d',
+                          fontWeight:700
+                        }}
+                      >
+                        <span style={{ width:16, height:16, background:'#ef4444', display:'inline-block', borderRadius:3 }}></span>
+                        <span style={{ fontSize: '18px', color:'#ef4444' }}>&rarr;</span>
+                        <span style={{ fontSize: '14px', color:'#7f1d1d' }}>Toplam Duruş: <strong style={{ color:'#991b1b' }}>{fmtHMm(Math.round(toplamDurus * 60))}</strong> {showDowntimeDrilldown ? '▲' : '▼'}</span>
+                      </button>
+                      {showDowntimeDrilldown && (
+                        <div style={{ display:'grid', gap:'6px', marginTop:'4px', padding:'8px', background:'#fff', border:'2px solid #e5e7eb', borderRadius:10 }}>
+                          {downtimeDrilldownItems.length === 0 && (
+                            <div style={{ fontSize:'13px', color:'#64748b' }}>Duruş detayı yok</div>
+                          )} 
+                          {downtimeDrilldownItems.map((item:any, i:number) => {
+                            const percent = totalPieMin > 0 ? ((item.value / totalPieMin) * 100).toFixed(1) : '0';
+                            return (
+                              <div key={i} style={{ display:'flex', alignItems:'center', gap:'8px' }}>
+                                <span style={{ width:12, height:12, background:item.color, display:'inline-block', borderRadius:3 }}></span>
+                                <span style={{ fontSize:'13px' }}>{item.label}: <strong>{fmtHMm(item.value as number)}</strong> • %{percent}</span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
                       {/* {totalShiftHours <= 0 && (
                         <div style={{ display:'flex', alignItems:'center', gap:'8px', marginTop: '4px', paddingTop: '8px', borderTop: '1px solid #e5e7eb' }}>
                           <span style={{ width:16, height:16, background:'#2563eb', display:'inline-block', borderRadius:3 }}></span>
                           <span style={{ fontSize: '18px', color:'#2563eb' }}>&rarr;</span>
-                          <span style={{ fontSize: '14px' }}>Çalışma Süresi: <strong>{fmtHM(operatingHours)}</strong></span>
+                          <span style={{ fontSize: '14px', fontWeight: '600' }}>Vardiya Süresi (Rapor): <strong>{fmtHM(totalShiftHours)}</strong></span>
                         </div>
                       )} */}
                     </div>
                     {/* Seçili makine için ham event listesi */}
                     {(() => {
-                      const pick = machineChartMachineId === 'all' ? null : (machineReport.find((x:any)=> String(x.machineId || x.machineName) === machineChartMachineId) || null);
                       if (!pick) return null;
                       const fmtHMm = (iso:string) => { const d=new Date(iso); const hh=String(d.getHours()).padStart(2,'0'); const mm=String(d.getMinutes()).padStart(2,'0'); return `${hh}:${mm}`; };
                       const reasonOf = (ev:any) => (ev.reason ?? ev.Reason ?? '-') as string;
@@ -4229,7 +4693,7 @@ const AdminPanel: React.FC = () => {
           {/* Legend Açıklama Kutusu */}
           <div style={{ background: '#f1f5f9', border: '1px solid #cbd5e1', borderRadius: 8, padding: '12px 16px', margin: '12px 0', fontSize: 13, color: '#334155', maxWidth: 600 }}>
             <ul style={{ margin: '8px 0 0 0', padding: '0 0 0 18px' }}>
-              <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#6366f1', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Net Vardiya Süresi:</b> Vardiya başlangıcı ile bitişi arasındaki toplam süreden, tanımlı molaların çıkarılmasıyla elde edilen net çalışma süresidir. Makinenin/çalışanın teorik olarak çalışabileceği toplam süreyi gösterir.</li>
+              <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#6366f1', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Vardiya Süresi:</b> Vardiya başlangıcı ile bitişi arasındaki toplam süredir. Makinenin/çalışanın ölçüm yaptığı zaman bloğunu gösterir.</li>
               <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#16a34a', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Etkin Süre:</b> Çalışanın makine başında aktif olarak çalıştığı süre.</li>
               <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#f59e0b', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Kişisel Mola:</b> Çalışanın kişisel nedenlerle (yemek, tuvalet, dinlenme vb.) verdiği molalar.</li>
               <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#ef4444', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Makine Duruşu:</b> Çalışanın çalıştığı makinenin arıza veya başka bir nedenle durduğu süre.</li>
@@ -4363,7 +4827,7 @@ const AdminPanel: React.FC = () => {
                         <div style={{ display:'flex', alignItems:'center', gap:'8px', paddingBottom: '8px', borderBottom: '1px solid #e5e7eb' }}>
                           <span style={{ width:16, height:16, background:'#6366f1', display:'inline-block', borderRadius:3 }}></span>
                           <span style={{ fontSize: '18px', color:'#6366f1' }}>&rarr;</span>
-                          <span style={{ fontSize: '14px', fontWeight: '600' }}>Vardiya Süresi (Net): <strong>{fmtHM(shift)}</strong></span>
+                          <span style={{ fontSize: '14px', fontWeight: '600' }}>Vardiya Süresi: <strong>{fmtHM(shift)}</strong></span>
                         </div>
                       )}
                       <div style={{ display:'flex', alignItems:'center', gap:'8px' }}>
@@ -4390,7 +4854,7 @@ const AdminPanel: React.FC = () => {
                         <div style={{ display:'flex', alignItems:'center', gap:'8px' }}>
                           <span style={{ width:16, height:16, background:'#64748b', display:'inline-block', borderRadius:3 }}></span>
                           <span style={{ fontSize: '18px', color:'#64748b' }}>&rarr;</span>
-                          <span style={{ fontSize: '14px' }}>Kalan Süre(Vardiya): <strong>{fmtHM(idle)}</strong></span>
+                          <span style={{ fontSize: '14px' }}>Kalan Süre (Vardiya, dk): <strong>{fmtHM(idle)}</strong></span>
                         </div>
                       )}
                       <div style={{ display:'flex', alignItems:'center', gap:'8px' }}>
@@ -5447,26 +5911,9 @@ const MachineForm: React.FC<{
     groupId: (machine as any)?.groupId ?? (machine as any)?.GroupId ?? null
   });
 
-  // Yeni: Makineye atanmış sebepler
-  const [selectedReasonIds, setSelectedReasonIds] = useState<number[]>([]);
-
-  // Makine düzenleniyorsa mevcut atanmış sebepleri yükle
-  useEffect(() => {
-    if (machine && machine.id) {
-      fetch(`/api/machines/${machine.id}/reason-assignments`)
-        .then(res => res.json())
-        .then(data => {
-          // Hem reasonId hem machineReasonId kontrolü
-          setSelectedReasonIds(Array.isArray(data) ? data.map((a: any) => a.reasonId ?? a.machineReasonId) : []);
-        });
-    } else {
-      setSelectedReasonIds([]);
-    }
-  }, [machine]);
-
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    onSave({ ...formData, reasonIds: selectedReasonIds });
+    onSave({ ...formData, reasonIds: [] });
   };
 
   return (

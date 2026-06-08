@@ -232,6 +232,39 @@ namespace ProductivityAPI.Migrations
                     b.ToTable("Machines");
                 });
 
+            modelBuilder.Entity("ProductivityAPI.Models.MachineBreakPolicy", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<bool>("IncludeInDenominator")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("bit");
+
+                    b.Property<int>("MachineId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("ShiftBreakId")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ShiftBreakId");
+
+                    b.HasIndex("MachineId", "ShiftBreakId")
+                        .IsUnique();
+
+                    b.ToTable("MachineBreakPolicies");
+                });
+
             modelBuilder.Entity("ProductivityAPI.Models.MachineEvent", b =>
                 {
                     b.Property<int>("Id")
@@ -336,6 +369,41 @@ namespace ProductivityAPI.Migrations
                     b.HasIndex("ProductionOrderId");
 
                     b.ToTable("MachineSessions");
+                });
+
+            modelBuilder.Entity("ProductivityAPI.Models.MachineShiftAssignment", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime>("EndDate")
+                        .HasColumnType("datetime2");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("bit");
+
+                    b.Property<int>("MachineId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("ShiftId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("StartDate")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ShiftId");
+
+                    b.HasIndex("MachineId", "ShiftId", "StartDate", "EndDate");
+
+                    b.ToTable("MachineShiftAssignments");
                 });
 
             modelBuilder.Entity("ProductivityAPI.Models.PLCData", b =>
@@ -788,6 +856,25 @@ namespace ProductivityAPI.Migrations
                     b.Navigation("Group");
                 });
 
+            modelBuilder.Entity("ProductivityAPI.Models.MachineBreakPolicy", b =>
+                {
+                    b.HasOne("ProductivityAPI.Models.Machine", "Machine")
+                        .WithMany("MachineBreakPolicies")
+                        .HasForeignKey("MachineId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("ProductivityAPI.Models.ShiftBreak", "ShiftBreak")
+                        .WithMany("MachineBreakPolicies")
+                        .HasForeignKey("ShiftBreakId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Machine");
+
+                    b.Navigation("ShiftBreak");
+                });
+
             modelBuilder.Entity("ProductivityAPI.Models.MachineEvent", b =>
                 {
                     b.HasOne("ProductivityAPI.Models.Machine", "Machine")
@@ -825,6 +912,25 @@ namespace ProductivityAPI.Migrations
                     b.Navigation("Machine");
 
                     b.Navigation("ProductionOrder");
+                });
+
+            modelBuilder.Entity("ProductivityAPI.Models.MachineShiftAssignment", b =>
+                {
+                    b.HasOne("ProductivityAPI.Models.Machine", "Machine")
+                        .WithMany("MachineShiftAssignments")
+                        .HasForeignKey("MachineId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("ProductivityAPI.Models.Shift", "Shift")
+                        .WithMany("MachineShiftAssignments")
+                        .HasForeignKey("ShiftId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Machine");
+
+                    b.Navigation("Shift");
                 });
 
             modelBuilder.Entity("ProductivityAPI.Models.PLCData", b =>
@@ -925,9 +1031,13 @@ namespace ProductivityAPI.Migrations
 
             modelBuilder.Entity("ProductivityAPI.Models.Machine", b =>
                 {
+                    b.Navigation("MachineBreakPolicies");
+
                     b.Navigation("MachineEvents");
 
                     b.Navigation("MachineSessions");
+
+                    b.Navigation("MachineShiftAssignments");
 
                     b.Navigation("PLCData");
 
@@ -953,7 +1063,14 @@ namespace ProductivityAPI.Migrations
 
             modelBuilder.Entity("ProductivityAPI.Models.Shift", b =>
                 {
+                    b.Navigation("MachineShiftAssignments");
+
                     b.Navigation("ShiftBreaks");
+                });
+
+            modelBuilder.Entity("ProductivityAPI.Models.ShiftBreak", b =>
+                {
+                    b.Navigation("MachineBreakPolicies");
                 });
 
             modelBuilder.Entity("ProductivityAPI.Models.TailoringStation", b =>

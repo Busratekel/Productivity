@@ -25,6 +25,7 @@ namespace ProductivityAPI.Models
         
         // Navigation property
         public virtual Shift Shift { get; set; } = null!;
+        public virtual ICollection<MachineBreakPolicy> MachineBreakPolicies { get; set; } = new List<MachineBreakPolicy>();
     }
 }
 

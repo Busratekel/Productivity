@@ -1495,7 +1495,7 @@ console.log('filteredOpenMachineEvents', filteredOpenMachineEvents);
                 <div className="work-area-name">DOKUMA</div>
                 <div className="work-area-desc">Makine ile üretim</div>
               </button>
-              <button className="work-area-big-button terzilik" onClick={() => handleWorkAreaSelect('terzilik')}>
+              {/* <button className="work-area-big-button terzilik" onClick={() => handleWorkAreaSelect('terzilik')}>
                 <div className="work-area-icon">✂️</div>
                 <div className="work-area-name">TERZİLİK</div>
                 <div className="work-area-desc">Kenar kapama işlemleri</div>
@@ -1504,7 +1504,7 @@ console.log('filteredOpenMachineEvents', filteredOpenMachineEvents);
                 <div className="work-area-icon">📦</div>
                 <div className="work-area-name">PAKETLEME</div>
                 <div className="work-area-desc">Yastık paketleme</div>
-              </button>
+              </button> */}
             </div>
           </div>
         )}
@@ -1529,6 +1529,7 @@ console.log('filteredOpenMachineEvents', filteredOpenMachineEvents);
               onStatusTextChange={setStatusText}
               shiftStart={shiftStart}
               shiftEnd={shiftEnd}
+              onBack={() => setStep('work-area-selection')}
             />
           </div>
         )}

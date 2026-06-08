@@ -16,47 +16,341 @@ namespace ProductivityAPI.Controllers
             _context = context;
         }
 
-        // Vardiya başlangıcından şu ana kadar geçen net süre (molalar çıkarılmış)
-        private double shiftHoursUntilNow = 0;
-
-        // Vardiya başlangıcından şu ana kadar geçen net süreyi hesaplayan fonksiyon
-        private double CalculateShiftHoursUntilNow(TimeOnly? shiftStart, TimeOnly? shiftEnd, List<ShiftBreak> shiftBreaks)
+        // Belirli bir gün için vardiya süresini hesaplar.
+        // upTo verilirse vardiya başlangıcından bu ana kadar (canlı), verilmezse tüm vardiya süresi hesaplanır.
+        private double CalculateShiftNetHoursForDate(DateTime day, TimeOnly shiftStart, TimeOnly shiftEnd, List<ShiftBreak> shiftBreaks, DateTime? upTo = null)
         {
-            if (!shiftStart.HasValue || !shiftEnd.HasValue)
-                return 0;
+            var shiftStartDateTime = day.Date.Add(shiftStart.ToTimeSpan());
+            var shiftEndDateTime = day.Date.Add(shiftEnd.ToTimeSpan());
 
-            var now = DateTime.Now;
-            var today = now.Date;
-            var shiftStartDateTime = today.Add(shiftStart.Value.ToTimeSpan());
-            var shiftEndDateTime = today.Add(shiftEnd.Value.ToTimeSpan());
             if (shiftEndDateTime <= shiftStartDateTime)
+            {
                 shiftEndDateTime = shiftEndDateTime.AddDays(1); // Gece vardiyası
+            }
 
-            // Eğer şimdi vardiya bitişinden sonra ise, vardiya bitişini kullan
-            var endPoint = now < shiftEndDateTime ? now : shiftEndDateTime;
-            // Eğer şimdi vardiya başlangıcından önce ise, 0 döndür
+            var endPoint = upTo.HasValue
+                ? (upTo.Value < shiftEndDateTime ? upTo.Value : shiftEndDateTime)
+                : shiftEndDateTime;
+
             if (endPoint <= shiftStartDateTime)
+            {
                 return 0;
+            }
 
             double netHours = (endPoint - shiftStartDateTime).TotalHours;
 
-            // Molaları çıkar
-            if (shiftBreaks != null && shiftBreaks.Any())
+            return Math.Max(0, netHours);
+        }
+
+        private double CalculateShiftBreakHoursForDate(DateTime day, TimeOnly shiftStart, TimeOnly shiftEnd, List<ShiftBreak> shiftBreaks, DateTime? upTo = null)
+        {
+            var shiftStartDateTime = day.Date.Add(shiftStart.ToTimeSpan());
+            var shiftEndDateTime = day.Date.Add(shiftEnd.ToTimeSpan());
+
+            if (shiftEndDateTime <= shiftStartDateTime)
             {
-                foreach (var sb in shiftBreaks.Where(b => b.IsActive))
+                shiftEndDateTime = shiftEndDateTime.AddDays(1);
+            }
+
+            var endPoint = upTo.HasValue
+                ? (upTo.Value < shiftEndDateTime ? upTo.Value : shiftEndDateTime)
+                : shiftEndDateTime;
+
+            if (endPoint <= shiftStartDateTime || shiftBreaks == null || shiftBreaks.Count == 0)
+            {
+                return 0;
+            }
+
+            double breakHours = 0;
+
+            foreach (var shiftBreak in shiftBreaks.Where(sb => sb.IsActive))
+            {
+                var breakStartDateTime = day.Date.Add(shiftBreak.StartTime.ToTimeSpan());
+                var breakEndDateTime = day.Date.Add(shiftBreak.EndTime.ToTimeSpan());
+
+                if (breakEndDateTime <= breakStartDateTime)
                 {
-                    var breakStart = today.Add(sb.StartTime.ToTimeSpan());
-                    var breakEnd = today.Add(sb.EndTime.ToTimeSpan());
-                    if (breakEnd <= breakStart)
-                        breakEnd = breakEnd.AddDays(1); // Gece molası
-                    // Kesişim kontrolü
-                    var overlapStart = breakStart > shiftStartDateTime ? breakStart : shiftStartDateTime;
-                    var overlapEnd = breakEnd < endPoint ? breakEnd : endPoint;
-                    if (overlapEnd > overlapStart)
-                        netHours -= (overlapEnd - overlapStart).TotalHours;
+                    breakEndDateTime = breakEndDateTime.AddDays(1);
+                }
+
+                var overlapStart = breakStartDateTime > shiftStartDateTime ? breakStartDateTime : shiftStartDateTime;
+                var overlapEnd = breakEndDateTime < endPoint ? breakEndDateTime : endPoint;
+
+                if (overlapEnd > overlapStart)
+                {
+                    breakHours += (overlapEnd - overlapStart).TotalHours;
                 }
             }
-            return Math.Max(0, netHours);
+
+            return Math.Max(0, breakHours);
+        }
+
+        // Verimlilik için kullanılacak payda saatini seçer:
+        // - Rapor aralığı halen devam ediyorsa: vardiya başlangıcından şimdiye kadar geçen süre
+        // - Rapor aralığı tamamlanmışsa: toplam vardiya süresi
+        private double ResolveEfficiencyReferenceHours(DateTime start, DateTime end, TimeOnly? shiftStart, TimeOnly? shiftEnd, List<ShiftBreak> shiftBreaks, double fallbackTotalShiftHours)
+        {
+            if (!shiftStart.HasValue || !shiftEnd.HasValue)
+            {
+                return fallbackTotalShiftHours;
+            }
+
+            var now = DateTime.Now;
+            var isOngoingRange = end >= now && start <= now;
+            if (!isOngoingRange)
+            {
+                return fallbackTotalShiftHours;
+            }
+
+            double elapsedShiftHours = 0;
+            var currentDate = start.Date;
+            var lastDate = now.Date;
+
+            while (currentDate <= lastDate)
+            {
+                var upTo = currentDate == now.Date ? now : (DateTime?)null;
+                elapsedShiftHours += CalculateShiftNetHoursForDate(currentDate, shiftStart.Value, shiftEnd.Value, shiftBreaks, upTo);
+                currentDate = currentDate.AddDays(1);
+            }
+
+            return Math.Max(0, elapsedShiftHours);
+        }
+
+        private Shift? ResolveMachineShiftForDate(
+            int machineId,
+            DateTime day,
+            List<MachineShiftAssignment> machineShiftAssignments,
+            Shift? fallbackShift)
+        {
+            var assignment = machineShiftAssignments
+                .Where(msa => msa.MachineId == machineId && msa.IsActive &&
+                              msa.StartDate.Date <= day.Date && msa.EndDate.Date >= day.Date)
+                .OrderByDescending(msa => msa.StartDate)
+                .FirstOrDefault();
+
+            return assignment?.Shift ?? fallbackShift;
+        }
+
+        private List<ShiftBreak> ResolveMachineBreaksForShift(
+            int machineId,
+            Shift? shift,
+            List<MachineBreakPolicy> machineBreakPolicies)
+        {
+            if (shift == null)
+            {
+                return new List<ShiftBreak>();
+            }
+
+            return shift.ShiftBreaks
+                .Where(sb => sb.IsActive)
+                .ToList();
+        }
+
+        private bool IsMachineBreakIncludedInDenominator(
+            int machineId,
+            int shiftBreakId,
+            List<MachineBreakPolicy> machineBreakPolicies)
+        {
+            var policy = machineBreakPolicies.FirstOrDefault(mbp =>
+                mbp.MachineId == machineId &&
+                mbp.ShiftBreakId == shiftBreakId &&
+                mbp.IsActive);
+
+            return policy?.IncludeInDenominator ?? true;
+        }
+
+        private double CalculateMachineShiftNetHoursForRange(
+            int machineId,
+            DateTime start,
+            DateTime end,
+            List<MachineShiftAssignment> machineShiftAssignments,
+            List<MachineBreakPolicy> machineBreakPolicies,
+            Shift? fallbackShift,
+            DateTime? upTo = null)
+        {
+            double totalHours = 0;
+            var currentDate = start.Date;
+            var lastDate = (upTo ?? end).Date;
+
+            while (currentDate <= lastDate)
+            {
+                var shift = ResolveMachineShiftForDate(machineId, currentDate, machineShiftAssignments, fallbackShift);
+                if (shift != null)
+                {
+                    var breaks = ResolveMachineBreaksForShift(machineId, shift, machineBreakPolicies);
+                    var dayUpTo = upTo.HasValue && currentDate == upTo.Value.Date ? upTo : null;
+                    totalHours += CalculateShiftNetHoursForDate(currentDate, shift.StartTime, shift.EndTime, breaks, dayUpTo);
+                }
+
+                currentDate = currentDate.AddDays(1);
+            }
+
+            return Math.Max(0, totalHours);
+        }
+
+        private double CalculateMachineBreakHoursForRange(
+            int machineId,
+            DateTime start,
+            DateTime end,
+            List<MachineShiftAssignment> machineShiftAssignments,
+            List<MachineBreakPolicy> machineBreakPolicies,
+            Shift? fallbackShift,
+            DateTime? upTo = null,
+            bool excludedFromDenominatorOnly = false)
+        {
+            double totalHours = 0;
+            var currentDate = start.Date;
+            var lastDate = (upTo ?? end).Date;
+
+            while (currentDate <= lastDate)
+            {
+                var shift = ResolveMachineShiftForDate(machineId, currentDate, machineShiftAssignments, fallbackShift);
+                if (shift != null)
+                {
+                    var breaks = ResolveMachineBreaksForShift(machineId, shift, machineBreakPolicies);
+                    var dayUpTo = upTo.HasValue && currentDate == upTo.Value.Date ? upTo : null;
+
+                    if (excludedFromDenominatorOnly)
+                    {
+                        var excludedBreaks = breaks
+                            .Where(sb => !IsMachineBreakIncludedInDenominator(machineId, sb.Id, machineBreakPolicies))
+                            .ToList();
+                        totalHours += CalculateShiftBreakHoursForDate(currentDate, shift.StartTime, shift.EndTime, excludedBreaks, dayUpTo);
+                    }
+                    else
+                    {
+                        totalHours += CalculateShiftBreakHoursForDate(currentDate, shift.StartTime, shift.EndTime, breaks, dayUpTo);
+                    }
+                }
+
+                currentDate = currentDate.AddDays(1);
+            }
+
+            return Math.Max(0, totalHours);
+        }
+
+        private double ResolveMachineEfficiencyReferenceHours(
+            int machineId,
+            DateTime start,
+            DateTime end,
+            List<MachineShiftAssignment> machineShiftAssignments,
+            List<MachineBreakPolicy> machineBreakPolicies,
+            Shift? fallbackShift,
+            double fallbackTotalShiftHours)
+        {
+            var now = DateTime.Now;
+            var isOngoingRange = end >= now && start <= now;
+            if (!isOngoingRange)
+            {
+                return fallbackTotalShiftHours;
+            }
+
+            return CalculateMachineShiftNetHoursForRange(
+                machineId,
+                start,
+                end,
+                machineShiftAssignments,
+                machineBreakPolicies,
+                fallbackShift,
+                now);
+        }
+
+        private double CalculateMachineEfficiencyPercent(
+            double effectiveHours,
+            double referenceHours,
+            DateTime start,
+            DateTime end,
+            int targetProduction,
+            int actualProduction,
+            double operatingHours,
+            double breakdownHours)
+        {
+            if (effectiveHours <= 0)
+            {
+                return 0.0;
+            }
+
+            double timeEfficiency;
+            if (referenceHours > 0)
+            {
+                timeEfficiency = effectiveHours / referenceHours * 100.0;
+            }
+            else
+            {
+                var totalPeriodHours = (end - start).TotalHours;
+                if (totalPeriodHours > 0)
+                {
+                    timeEfficiency = effectiveHours / totalPeriodHours * 100.0;
+                }
+                else if (operatingHours > 0 && breakdownHours == 0)
+                {
+                    return 100.0;
+                }
+                else
+                {
+                    return 0.0;
+                }
+            }
+
+            if (targetProduction > 0)
+            {
+                var productionEfficiency = (double)actualProduction / targetProduction * 100.0;
+                return Math.Round((timeEfficiency + productionEfficiency) / 2.0, 1);
+            }
+
+            return Math.Round(timeEfficiency, 1);
+        }
+
+        private (double TimeEfficiencyPercent, double ProductionEfficiencyPercent, double FinalEfficiencyPercent) CalculateEmployeeEfficiencies(
+            double effectiveHours,
+            double referenceHours,
+            DateTime start,
+            DateTime end,
+            int targetProduction,
+            int productionCount)
+        {
+            double timeEfficiencyPercent = 0.0;
+            double productionEfficiencyPercent = 0.0;
+            double productionEfficiencyOnly = 0.0;
+
+            if (targetProduction > 0)
+            {
+                productionEfficiencyOnly = (double)productionCount / targetProduction * 100.0;
+            }
+
+            if (referenceHours > 0)
+            {
+                timeEfficiencyPercent = effectiveHours > 0
+                    ? effectiveHours / referenceHours * 100.0
+                    : 0.0;
+            }
+            else
+            {
+                var totalPeriodHours = (end - start).TotalHours;
+                timeEfficiencyPercent = totalPeriodHours > 0 && effectiveHours > 0
+                    ? effectiveHours / totalPeriodHours * 100.0
+                    : 0.0;
+            }
+
+            if (targetProduction > 0 && productionCount > 0)
+            {
+                productionEfficiencyPercent = effectiveHours > 0
+                    ? (timeEfficiencyPercent + productionEfficiencyOnly) / 2.0
+                    : productionEfficiencyOnly;
+            }
+            else
+            {
+                productionEfficiencyPercent = 0.0;
+            }
+
+            timeEfficiencyPercent = Math.Round(timeEfficiencyPercent, 1);
+            productionEfficiencyPercent = Math.Round(productionEfficiencyPercent, 1);
+
+            double finalEfficiencyPercent = (targetProduction > 0 && productionCount > 0)
+                ? productionEfficiencyPercent
+                : timeEfficiencyPercent;
+
+            return (timeEfficiencyPercent, productionEfficiencyPercent, finalEfficiencyPercent);
         }
 
     // GET: api/reports/machines?start=2025-09-01&end=2025-09-30
@@ -99,7 +393,6 @@ namespace ProductivityAPI.Controllers
             var activeShift = shiftsInRange.FirstOrDefault() ?? await _context.Shifts.AsNoTracking().Include(s => s.ShiftBreaks).FirstOrDefaultAsync(s => s.IsActive);
             TimeOnly? shiftStart = activeShift?.StartTime;
             TimeOnly? shiftEnd = activeShift?.EndTime;
-            double dailyShiftHours = 0;
             double totalBreakHours = 0;
             var shiftBreaks = activeShift?.ShiftBreaks?.ToList() ?? new List<ShiftBreak>();
             if (activeShift != null && shiftBreaks.Any())
@@ -114,32 +407,24 @@ namespace ProductivityAPI.Controllers
                     totalBreakHours += breakDuration;
                 }
             }
-            // Vardiya başlangıcından şu ana kadar geçen net süreyi hesapla
-            shiftHoursUntilNow = CalculateShiftHoursUntilNow(shiftStart, shiftEnd, shiftBreaks);
-
             // Vardiya gün sayısı ve vardiya saatleri toplamı (rapor aralığı içinde)
             int shiftDays = 0;
             double totalShiftHours = 0;
             if (shiftStart.HasValue && shiftEnd.HasValue)
             {
                 // TimeOnly'dan direkt saat farkını hesapla
+                // Rapor aralığındaki gün sayısı
+                shiftDays = (end.Date - start.Date).Days + 1;
+                
+                // Global vardiya için toplam süre
                 var startHours = shiftStart.Value.Hour + (shiftStart.Value.Minute / 60.0);
                 var endHours = shiftEnd.Value.Hour + (shiftEnd.Value.Minute / 60.0);
-                dailyShiftHours = endHours - startHours;
-                
-                // Gece vardiyası (ör. 23:00-07:00) için 24 saat ekle
+                var dailyShiftHours = endHours - startHours;
                 if (dailyShiftHours <= 0)
                 {
                     dailyShiftHours += 24;
                 }
-                
-                // ÖNEMLİ: Vardiya süresinden molalar çıkarılır (net çalışma süresi)
-                dailyShiftHours = Math.Max(0, dailyShiftHours - totalBreakHours);
-
-                // Rapor aralığındaki gün sayısı
-                shiftDays = (end.Date - start.Date).Days + 1;
-                
-                // Toplam vardiya süresi = (Günlük vardiya - Molalar) × Gün sayısı
+                dailyShiftHours = Math.Max(0, dailyShiftHours);
                 totalShiftHours = dailyShiftHours * shiftDays;
             }
             else
@@ -148,7 +433,28 @@ namespace ProductivityAPI.Controllers
                 totalShiftHours = 0;
                 shiftDays = Math.Max(1, (end.Date - start.Date).Days + 1);
             }
+
+            var efficiencyReferenceHours = ResolveEfficiencyReferenceHours(
+                start,
+                end,
+                shiftStart,
+                shiftEnd,
+                shiftBreaks,
+                totalShiftHours);
+
             var result = new List<MachineEfficiencyDto>();
+
+            var machineShiftAssignments = await _context.MachineShiftAssignments
+                .AsNoTracking()
+                .Include(msa => msa.Shift)
+                    .ThenInclude(s => s.ShiftBreaks)
+                .Where(msa => msa.IsActive && msa.StartDate <= end && msa.EndDate >= start)
+                .ToListAsync();
+
+            var machineBreakPolicies = await _context.MachineBreakPolicies
+                .AsNoTracking()
+                .Where(mbp => mbp.IsActive)
+                .ToListAsync();
 
             // YENİ MANTIK: MachineSessions ve MachineEvents ayrı
             var machineSessions = await _context.MachineSessions
@@ -359,6 +665,32 @@ namespace ProductivityAPI.Controllers
                     })
                     .ToList();
 
+                var machineTotalShiftHours = CalculateMachineShiftNetHoursForRange(
+                    m.Id,
+                    start,
+                    end,
+                    machineShiftAssignments,
+                    machineBreakPolicies,
+                    activeShift);
+
+                var machineBreakHours = CalculateMachineBreakHoursForRange(
+                    m.Id,
+                    start,
+                    end,
+                    machineShiftAssignments,
+                    machineBreakPolicies,
+                    activeShift);
+
+                var machineExcludedBreakHours = CalculateMachineBreakHoursForRange(
+                    m.Id,
+                    start,
+                    end,
+                    machineShiftAssignments,
+                    machineBreakPolicies,
+                    activeShift,
+                    null,
+                    true);
+
                 // 3. MakineBaşlatılmadıHours 
                 // Makine bazında makine başlatılamadı süresi hesapla (MachineSession üzerinden)
                 var makineBaslatilmadiByMachine = machineSessions
@@ -483,88 +815,47 @@ namespace ProductivityAPI.Controllers
                 //------------------------------------------------------------------------------------------------------------------
                 
                 //2. ÜRETİM VERİMLİLİĞİ = (Gerçek Üretim / Hedef Üretim) × 100
-                double timeEfficiency = 0;
-                double efficiencyPercent = 0;
                 double productionEfficiency = targetProduction > 0 ? (double)actualProduction / targetProduction * 100.0 : 0;
                 double capacityUtilizationPercent = targetProduction > 0
                     ? Math.Round((double)actualProduction / targetProduction * 100.0, 1)
                     : 0.0;
                 
                 // KULLANILABILIRLIK HESAPLAMA
-                // MachineSessions toplamı = operatingHours
-                // MachineEvents toplamı = breakdownHours
-                
-                //Etkin çalışma süresi = shiftHoursUntilNow - (breakdownHours + MakineBaşlatılamadı)
-                //Verimlilik = (Etkin Çalışma / Vardiya) × 100
-               
+                // R = Çalışma - Duruş
+                // Çalışma: active session süreleri
+                // Duruş: machine event'leri + makine başlatılmadı + "mola dahil değil" olan molalar
+                var effectiveHours = Math.Max(0, operatingHours - breakdownHours - makineBaslatilmadiHours - machineExcludedBreakHours);
 
-                var effectiveHours = Math.Max(0, operatingHours - (breakdownHours + makineBaslatilmadiHours));
-                var idleHours = Math.Max(0, totalShiftHours - effectiveHours);
-                
-                if (totalShiftHours > 0)
-                {
-                    // VARDIYA VARSA: Fiili Çalışma = operatingHours - breakdownHours - MakineBaşlatılamadı
-                    // Kullanılabilirlik = (Fiili Çalışma / Vardiya) × 100
-                    // ÖNEMLİ: Etkin çalışma 0 ise verimlilik 0 olmalı
-                    if (effectiveHours <= 0)
-                    {
-                        timeEfficiency = 0.0;
-                        efficiencyPercent = 0.0;
-                    }
-                    else
-                    {
-                        timeEfficiency = effectiveHours / totalShiftHours * 100.0;
-                        
-                        if (targetProduction > 0)
-                        {
-                            // Üretim verimliliği de etkin çalışma varsa hesaplanır
-                            var prodEff = (double)actualProduction / targetProduction * 100.0;
-                            efficiencyPercent = Math.Round((timeEfficiency + prodEff) / 2.0, 1);
-                        }
-                        else
-                        {
-                            efficiencyPercent = Math.Round(timeEfficiency, 1);
-                        }
-                    }
-                }
-                else
-                {
-                    // VARDIYA YOKSA: Toplam Periyot Süresi Bazlı Kullanılabilirlik
-                    // Toplam Periyot Süresi = Rapor Aralığındaki Toplam Saat (örn: 1 gün = 24 saat, 1 hafta = 168 saat)
-                    // Fiili Çalışma = operatingHours - breakdownHours - MakineBaşlatılamadı
-                    // Kullanılabilirlik = (Fiili Çalışma / Toplam Periyot) × 100
-                    var totalPeriodHours = (end - start).TotalHours;
-                    
-                    if (effectiveHours <= 0)
-                    {
-                        // Etkin çalışma 0 ise verimlilik 0
-                        timeEfficiency = 0.0;
-                        efficiencyPercent = 0.0;
-                    }
-                    else if (totalPeriodHours > 0)
-                    {
-                        timeEfficiency = effectiveHours / totalPeriodHours * 100.0;
-                        
-                        if (targetProduction > 0)
-                        {
-                            var prodEff = (double)actualProduction / targetProduction * 100.0;
-                            efficiencyPercent = Math.Round((timeEfficiency + prodEff) / 2.0, 1);
-                        }
-                        else
-                        {
-                            efficiencyPercent = Math.Round(timeEfficiency, 1);
-                        }
-                    }
-                    else if (operatingHours > 0 && breakdownHours == 0)
-                    {
-                        // Sadece operatingHours varsa ve duruş yoksa %100
-                        efficiencyPercent = 100.0;
-                    }
-                    else
-                    {
-                        efficiencyPercent = 0.0;
-                    }
-                }
+                var machineEfficiencyReferenceHours = ResolveMachineEfficiencyReferenceHours(
+                    m.Id,
+                    start,
+                    end,
+                    machineShiftAssignments,
+                    machineBreakPolicies,
+                    activeShift,
+                    machineTotalShiftHours);
+
+                var currentEfficiencyPercent = CalculateMachineEfficiencyPercent(
+                    effectiveHours,
+                    machineEfficiencyReferenceHours,
+                    start,
+                    end,
+                    targetProduction,
+                    actualProduction,
+                    operatingHours,
+                    breakdownHours);
+
+                var fullShiftEfficiencyPercent = CalculateMachineEfficiencyPercent(
+                    effectiveHours,
+                    machineTotalShiftHours,
+                    start,
+                    end,
+                    targetProduction,
+                    actualProduction,
+                    operatingHours,
+                    breakdownHours);
+
+                var efficiencyPercent = currentEfficiencyPercent;
 
                 // Sadece veri olan makineleri ekle (gerçekten çalışmış veya event kaydedilmiş olanlar)
                 // mSessions veya mEvents varsa gerçek veri var demektir
@@ -578,16 +869,18 @@ namespace ProductivityAPI.Controllers
                         TargetProduction = targetProduction,
                         ActualProduction = actualProduction,
                         EfficiencyPercent = efficiencyPercent,
+                        CurrentEfficiencyPercent = currentEfficiencyPercent,
+                        FullShiftEfficiencyPercent = fullShiftEfficiencyPercent,
                         EffectiveHours = Math.Round(effectiveHours, 2),
                         OperatingHours = Math.Round(operatingHours, 2),
                         BreakdownHours = Math.Round(breakdownHours, 2),
-                        TotalShiftHours = Math.Round(totalShiftHours, 2), // Net vardiya süresi (mola çıkarılmış)
+                        BreakHours = Math.Round(machineBreakHours, 2),
+                        TotalShiftHours = Math.Round(machineTotalShiftHours, 2), // Makine bazlı vardiya süresi
                         DistinctEmployees = actualEmployeeCount, // Toplam çalışan (rapor tarihinde)
                         ActiveEmployees = activeEmployeeCount,
                         BreakdownDetails = breakdownDetails,
                         CapacityUtilizationPercent = capacityUtilizationPercent,
                         MakineBaslatilmadiHours = makineBaslatilmadiHours,
-                        IdleHours = Math.Round(idleHours, 2) // Boş Süre (Vardiya)
                     });
                 }
             }
@@ -653,23 +946,7 @@ namespace ProductivityAPI.Controllers
             TimeOnly? shiftStart = activeShift?.StartTime;
             TimeOnly? shiftEnd = activeShift?.EndTime;
             double dailyShiftHours = 0;
-            double totalBreakHours = 0;
             var shiftBreaks = activeShift?.ShiftBreaks?.ToList() ?? new List<ShiftBreak>();
-            if (activeShift != null && shiftBreaks.Any())
-            {
-                foreach (var shiftBreak in shiftBreaks.Where(sb => sb.IsActive))
-                {
-                    var breakDuration = (shiftBreak.EndTime.ToTimeSpan() - shiftBreak.StartTime.ToTimeSpan()).TotalHours;
-                    if (breakDuration <= 0)
-                    {
-                        breakDuration += 24; // Gece molası için
-                    }
-                    totalBreakHours += breakDuration;
-                }
-            }
-            // Vardiya başlangıcından şu ana kadar geçen net süreyi hesapla
-            shiftHoursUntilNow = CalculateShiftHoursUntilNow(shiftStart, shiftEnd, shiftBreaks);
-
             // Vardiya gün sayısı ve vardiya saatleri toplamı (rapor aralığı içinde)
             int shiftDays = 0;
             double totalShiftHours = 0;
@@ -685,14 +962,14 @@ namespace ProductivityAPI.Controllers
                 {
                     dailyShiftHours += 24;
                 }
-                
-                // ÖNEMLİ: Vardiya süresinden molalar çıkarılır (net çalışma süresi)
-                dailyShiftHours = Math.Max(0, dailyShiftHours - totalBreakHours);
+
+                // Vardiya süresi sabit payda olarak kullanılır; mola süresi ayrıca düşülmez.
+                dailyShiftHours = Math.Max(0, dailyShiftHours);
 
                 // Rapor aralığındaki gün sayısı
                 shiftDays = (end.Date - start.Date).Days + 1;
-                
-                // Toplam vardiya süresi = (Günlük vardiya - Molalar) × Gün sayısı
+
+                // Toplam vardiya süresi = Günlük vardiya × Gün sayısı
                 totalShiftHours = dailyShiftHours * shiftDays;
             }
             else
@@ -701,6 +978,14 @@ namespace ProductivityAPI.Controllers
                 totalShiftHours = 0;
                 shiftDays = Math.Max(1, (end.Date - start.Date).Days + 1);
             }
+
+            var efficiencyReferenceHours = ResolveEfficiencyReferenceHours(
+                start,
+                end,
+                shiftStart,
+                shiftEnd,
+                shiftBreaks,
+                totalShiftHours);
 
             var result = new List<EmployeeEfficiencyDto>();
             var machineIdToDistinctEmployeeCount = sessions
@@ -1152,98 +1437,23 @@ namespace ProductivityAPI.Controllers
                     ? Math.Round(productionCount / plannedPerEmployee * 100.0, 1)
                     : 0.0;
                 
-                // VERİMLİLİK HESABI (2 ayrı metrik)
-                // NOT: Makine duruşu verimliliği etkiler, bu yüzden effectiveHoursForEfficiency kullanılır
-                // 1. SÜRE VERİMLİĞİ = (Etkin Çalışma / Vardiya) × 100 (Sadece etkin süre bazlı)
-                // 2. ÜRETİM VERİMLİĞİ = (Süre Verimliliği + Üretim Verimliliği) / 2 (Hem süre hem üretim faktörleri)
-                
-                double timeEfficiencyPercent = 0; // Sadece süre verimliliği
-                double productionEfficiencyPercent = 0; // Hem süre hem üretim verimliliği
-                double productionEfficiencyOnly = 0; // Sadece üretim verimliliği (Gerçek Üretim / Hedef Üretim) × 100
-                
-                // Üretim verimliliği hesapla (sadece üretim faktörü)
-                if (targetProduction > 0)
-                {
-                    productionEfficiencyOnly = (double)productionCount / targetProduction * 100.0;
-                }
-                
-                if (totalShiftHours > 0)
-                {
-                    // VARDIYA VARSA
-                    // Süre verimliliği: Sadece etkin süre bazlı
-                    if (effectiveHours > 0)
-                    {
-                        timeEfficiencyPercent = effectiveHours / totalShiftHours * 100.0;
-                    }
-                    else
-                    {
-                        timeEfficiencyPercent = 0.0;
-                    }
-                    
-                    // Üretim verimliliği: Hem süre hem üretim faktörlerinin ortalaması
-                    if (targetProduction > 0 && productionCount > 0)
-                    {
-                        if (effectiveHours > 0)
-                        {
-                            // Hem süre hem üretim varsa ortalama al
-                            productionEfficiencyPercent = (timeEfficiencyPercent + productionEfficiencyOnly) / 2.0;
-                        }
-                        else
-                        {
-                            // Sadece üretim varsa (etkin süre 0), sadece üretim verimliliği
-                            productionEfficiencyPercent = productionEfficiencyOnly;
-                        }
-                    }
-                    else
-                    {
-                        // Üretim yoksa, üretim verimliliği 0 olmalı (süre verimliliği değil)
-                        productionEfficiencyPercent = 0.0;
-                    }
-                }
-                else
-                {
-                    // VARDIYA YOKSA: Toplam Periyot Süresi Bazlı
-                    var totalPeriodHours = (end - start).TotalHours;
-                    
-                    if (totalPeriodHours > 0 && effectiveHours > 0)
-                    {
-                        // Süre verimliliği: Periyot bazlı
-                        timeEfficiencyPercent = effectiveHours / totalPeriodHours * 100.0;
-                    }
-                    else
-                    {
-                        timeEfficiencyPercent = 0.0;
-                    }
-                    
-                    // Üretim verimliliği: Hem süre hem üretim faktörlerinin ortalaması
-                    if (targetProduction > 0 && productionCount > 0)
-                    {
-                        if (effectiveHours > 0)
-                        {
-                            // Hem süre hem üretim varsa ortalama al
-                            productionEfficiencyPercent = (timeEfficiencyPercent + productionEfficiencyOnly) / 2.0;
-                        }
-                        else
-                        {
-                            // Sadece üretim varsa (etkin süre 0), sadece üretim verimliliği
-                            productionEfficiencyPercent = productionEfficiencyOnly;
-                        }
-                    }
-                    else
-                    {
-                        // Üretim yoksa, üretim verimliliği 0 olmalı (süre verimliliği değil)
-                        productionEfficiencyPercent = 0.0;
-                    }
-                }
-                
-                // Yuvarla
-                timeEfficiencyPercent = Math.Round(timeEfficiencyPercent, 1);
-                productionEfficiencyPercent = Math.Round(productionEfficiencyPercent, 1);
-                
-                // EfficiencyPercent: Üretim varsa üretim verimliliği (süre + üretim ortalaması), yoksa süre verimliliği
-                double efficiencyPercent = (targetProduction > 0 && productionCount > 0) 
-                    ? productionEfficiencyPercent  // Üretim varsa: (süre + üretim) / 2
-                    : timeEfficiencyPercent;      // Üretim yoksa: sadece süre verimliliği
+                var currentEfficiency = CalculateEmployeeEfficiencies(
+                    effectiveHours,
+                    efficiencyReferenceHours,
+                    start,
+                    end,
+                    targetProduction,
+                    productionCount);
+
+                var fullShiftEfficiency = CalculateEmployeeEfficiencies(
+                    effectiveHours,
+                    totalShiftHours,
+                    start,
+                    end,
+                    targetProduction,
+                    productionCount);
+
+                double efficiencyPercent = currentEfficiency.FinalEfficiencyPercent;
                 
                 var plannedProductionForEmployee = targetProduction;
                 var capacityUtilizationForEmployee = plannedProductionForEmployee > 0
@@ -1279,7 +1489,7 @@ namespace ProductivityAPI.Controllers
                     {
                         EmployeeId = emp.Id,
                         EmployeeName = emp.Name,
-                        TotalShiftHours = Math.Round(totalShiftHours, 2), // Net vardiya süresi (mola çıkarılmış)
+                        TotalShiftHours = Math.Round(totalShiftHours, 2), // Vardiya süresi
                         TotalWorkHours = Math.Round(totalWorkHours, 2),
                         WorkSessionTotalHours = Math.Round(workSessionTotalHours, 2), // Tüm WorkSession sürelerinin toplamı
                         PersonalBreakHours = Math.Round(personalBreakHours, 2), // Sadece kişisel molalar (hesaplamalar için)
@@ -1292,6 +1502,8 @@ namespace ProductivityAPI.Controllers
                         ProductionCount = productionCount,
                         ProductivityPerHour = productivityPerHour,
                         EfficiencyPercent = efficiencyPercent, // Üretim varsa üretim verimliliği, yoksa süre verimliliği
+                        CurrentEfficiencyPercent = currentEfficiency.FinalEfficiencyPercent,
+                        FullShiftEfficiencyPercent = fullShiftEfficiency.FinalEfficiencyPercent,
                         PlannedProduction = plannedProductionForEmployee,
                         CapacityUtilizationPercent = capacityUtilizationForEmployee,
                         PlannedProductionPerEmployee = Math.Round(plannedPerEmployee, 2),
@@ -1435,10 +1647,13 @@ namespace ProductivityAPI.Controllers
         public int TargetProduction { get; set; }
         public int ActualProduction { get; set; }
         public double EfficiencyPercent { get; set; }
+        public double CurrentEfficiencyPercent { get; set; }
+        public double FullShiftEfficiencyPercent { get; set; }
         public double EffectiveHours { get; set; }
         public double CapacityUtilizationPercent { get; set; }
         public double OperatingHours { get; set; }
         public double BreakdownHours { get; set; }
+        public double BreakHours { get; set; }
         public double IdleHours { get; set; }
         public double MakineBaslatilmadiHours { get; set; } // Makine başlatılmadı süresi
         public double TotalShiftHours { get; set; } // Net vardiya süresi (mola çıkarılmış)
@@ -1466,6 +1681,8 @@ namespace ProductivityAPI.Controllers
         public int ProductionCount { get; set; }
         public double ProductivityPerHour { get; set; }
         public double EfficiencyPercent { get; set; } // Üretim varsa üretim verimliliği, yoksa süre verimliliği
+        public double CurrentEfficiencyPercent { get; set; }
+        public double FullShiftEfficiencyPercent { get; set; }
         public int PlannedProduction { get; set; }
         public double CapacityUtilizationPercent { get; set; }
         public double PlannedProductionPerEmployee { get; set; }

@@ -31,5 +31,6 @@ namespace ProductivityAPI.Models
 
         // Navigation property
         public virtual ICollection<ShiftBreak> ShiftBreaks { get; set; } = new List<ShiftBreak>();
+        public virtual ICollection<MachineShiftAssignment> MachineShiftAssignments { get; set; } = new List<MachineShiftAssignment>();
     }
 }

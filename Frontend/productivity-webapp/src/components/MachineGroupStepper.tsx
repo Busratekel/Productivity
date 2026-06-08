@@ -26,7 +26,7 @@ export function useMachineGroupTree() {
 
 // Adım adım seçim componenti (örnek, özelleştirilebilir)
 
-export function MachineGroupStepper({ onMachineSelect, shiftStart = null, shiftEnd = null, onStatusTextChange }) {
+export function MachineGroupStepper({ onMachineSelect, shiftStart = null, shiftEnd = null, onStatusTextChange, onBack }) {
   const { tree, loading, error } = useMachineGroupTree();
   const [selectedGroup, setSelectedGroup] = useState(null);
   const [selectedSubGroup, setSelectedSubGroup] = useState(null);
@@ -85,10 +85,56 @@ export function MachineGroupStepper({ onMachineSelect, shiftStart = null, shiftE
       <>
         <div className="work-area-button-grid">
           {tree.map(group => (
-            <button key={group.id} className="work-area-big-button dokuma" onClick={() => setSelectedGroup(group)}>
+            <button
+              key={group.id}
+              className="work-area-big-button dokuma"
+              onClick={() => setSelectedGroup(group)}
+            >
               <div className="work-area-name">{group.name}</div>
             </button>
           ))}
+        </div>
+        <div style={{ display: 'flex', gap: '1.5rem', marginTop: '2.5rem', justifyContent: 'center' }}>
+          <button
+            className="back-button stepper-nav-btn"
+            style={{
+              background: 'linear-gradient(135deg, #b71c1c 0%, #d32f2f 100%)',
+              color: 'white',
+              fontSize: '1.08rem',
+              padding: '10px 22px',
+              borderRadius: '10px',
+              border: 'none',
+              fontWeight: 700,
+              boxShadow: '0 2px 8px #0002',
+              cursor: 'pointer',
+              minWidth: 90
+            }}
+            onClick={() => {
+              onBack && onBack();
+            }}
+          >
+            ← Geri
+          </button>
+          <button
+            className="next-button stepper-nav-btn"
+            style={{
+              background: 'linear-gradient(135deg, #9e9e9e 0%, #bdbdbd 100%)',
+              color: 'white',
+              fontSize: '1.08rem',
+              padding: '10px 22px',
+              borderRadius: '10px',
+              border: 'none',
+              fontWeight: 700,
+              boxShadow: '0 2px 8px #0002',
+              cursor: 'not-allowed',
+              minWidth: 90,
+              opacity: 0.8
+            }}
+            disabled
+            title="Seçim yapmak için karta tıklayın"
+          >
+            İleri →
+          </button>
         </div>
       </>
     );
@@ -100,7 +146,11 @@ export function MachineGroupStepper({ onMachineSelect, shiftStart = null, shiftE
       <>
         <div className="work-area-button-grid">
           {selectedGroup.children.map(sub => (
-            <button key={sub.id} className="work-area-big-button dokuma" onClick={() => setSelectedSubGroup(sub)}>
+            <button
+              key={sub.id}
+              className="work-area-big-button dokuma"
+              onClick={() => setSelectedSubGroup(sub)}
+            >
               <div className="work-area-name">{sub.name}</div>
             </button>
           ))}
@@ -120,14 +170,16 @@ export function MachineGroupStepper({ onMachineSelect, shiftStart = null, shiftE
               cursor: 'pointer',
               minWidth: 90
             }}
-            onClick={() => setSelectedGroup(null)}
+            onClick={() => {
+              setSelectedGroup(null);
+            }}
           >
             ← Geri
           </button>
           <button
             className="next-button stepper-nav-btn"
             style={{
-              background: 'linear-gradient(135deg, #1976d2 0%, #00c6ff 100%)',
+              background: 'linear-gradient(135deg, #9e9e9e 0%, #bdbdbd 100%)',
               color: 'white',
               fontSize: '1.08rem',
               padding: '10px 22px',
@@ -135,12 +187,11 @@ export function MachineGroupStepper({ onMachineSelect, shiftStart = null, shiftE
               border: 'none',
               fontWeight: 700,
               boxShadow: '0 2px 8px #0002',
-              cursor: 'pointer',
+              cursor: 'not-allowed',
               minWidth: 90
             }}
-            onClick={() => {
-              if (selectedGroup.children && selectedGroup.children.length > 0) setSelectedSubGroup(selectedGroup.children[0]);
-            }}
+            disabled
+            title="Seçim yapmak için karta tıklayın"
           >
             İleri →
           </button>
@@ -272,7 +323,9 @@ export function MachineGroupStepper({ onMachineSelect, shiftStart = null, shiftE
             }}
             onClick={() => {
               if (selectedSubGroup) setSelectedSubGroup(null);
-              else setSelectedGroup(null);
+              else {
+                setSelectedGroup(null);
+              }
             }}
           >
             ← Geri

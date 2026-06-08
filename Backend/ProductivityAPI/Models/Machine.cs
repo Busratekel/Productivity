@@ -69,5 +69,9 @@ namespace ProductivityAPI.Models
         public virtual ICollection<MachineEvent> MachineEvents { get; set; } = new List<MachineEvent>();
         [JsonIgnore]
         public virtual ICollection<PLCData> PLCData { get; set; } = new List<PLCData>();
+        [JsonIgnore]
+        public virtual ICollection<MachineShiftAssignment> MachineShiftAssignments { get; set; } = new List<MachineShiftAssignment>();
+        [JsonIgnore]
+        public virtual ICollection<MachineBreakPolicy> MachineBreakPolicies { get; set; } = new List<MachineBreakPolicy>();
     }
 }
