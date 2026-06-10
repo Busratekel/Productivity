@@ -229,6 +229,78 @@ namespace ProductivityAPI.Controllers
             return Math.Max(0, totalHours);
         }
 
+        private double CalculateEventHoursExcludingShiftBreaks(
+            DateTime eventStart,
+            DateTime eventEnd,
+            DateTime reportStart,
+            DateTime reportEnd,
+            TimeOnly? shiftStart,
+            TimeOnly? shiftEnd,
+            List<ShiftBreak> shiftBreaks)
+        {
+            double totalHours = 0;
+
+            if (!shiftStart.HasValue || !shiftEnd.HasValue)
+            {
+                var effectiveStart = eventStart < reportStart ? reportStart : eventStart;
+                var effectiveEnd = eventEnd > reportEnd ? reportEnd : eventEnd;
+                return Math.Max(0, (effectiveEnd - effectiveStart).TotalHours);
+            }
+
+            if (shiftBreaks == null || shiftBreaks.Count == 0)
+            {
+                var effectiveStart = eventStart < reportStart ? reportStart : eventStart;
+                var effectiveEnd = eventEnd > reportEnd ? reportEnd : eventEnd;
+                return Math.Max(0, (effectiveEnd - effectiveStart).TotalHours);
+            }
+
+            var currentDate = reportStart.Date;
+            var lastDate = reportEnd.Date;
+
+            while (currentDate <= lastDate)
+            {
+                var dayShiftStart = currentDate.Add(shiftStart.Value.ToTimeSpan());
+                var dayShiftEnd = currentDate.Add(shiftEnd.Value.ToTimeSpan());
+                if (dayShiftEnd <= dayShiftStart)
+                {
+                    dayShiftEnd = dayShiftEnd.AddDays(1);
+                }
+
+                var overlapStart = eventStart > dayShiftStart ? eventStart : dayShiftStart;
+                var overlapEnd = eventEnd < dayShiftEnd ? eventEnd : dayShiftEnd;
+                overlapStart = overlapStart < reportStart ? reportStart : overlapStart;
+                overlapEnd = overlapEnd > reportEnd ? reportEnd : overlapEnd;
+
+                if (overlapEnd > overlapStart)
+                {
+                    var netDayHours = (overlapEnd - overlapStart).TotalHours;
+
+                    foreach (var shiftBreak in shiftBreaks.Where(sb => sb.IsActive))
+                    {
+                        var breakStart = currentDate.Add(shiftBreak.StartTime.ToTimeSpan());
+                        var breakEnd = currentDate.Add(shiftBreak.EndTime.ToTimeSpan());
+                        if (breakEnd <= breakStart)
+                        {
+                            breakEnd = breakEnd.AddDays(1);
+                        }
+
+                        var breakOverlapStart = overlapStart > breakStart ? overlapStart : breakStart;
+                        var breakOverlapEnd = overlapEnd < breakEnd ? overlapEnd : breakEnd;
+                        if (breakOverlapEnd > breakOverlapStart)
+                        {
+                            netDayHours -= (breakOverlapEnd - breakOverlapStart).TotalHours;
+                        }
+                    }
+
+                    totalHours += Math.Max(0, netDayHours);
+                }
+
+                currentDate = currentDate.AddDays(1);
+            }
+
+            return Math.Max(0, totalHours);
+        }
+
         private double ResolveMachineEfficiencyReferenceHours(
             int machineId,
             DateTime start,
@@ -265,7 +337,14 @@ namespace ProductivityAPI.Controllers
             double operatingHours,
             double breakdownHours)
         {
-            if (effectiveHours <= 0)
+            const double minimumMeaningfulHours = 1.0 / 60.0;
+
+            if (operatingHours < minimumMeaningfulHours)
+            {
+                return 0.0;
+            }
+
+            if (effectiveHours < minimumMeaningfulHours || referenceHours < minimumMeaningfulHours)
             {
                 return 0.0;
             }
@@ -291,13 +370,6 @@ namespace ProductivityAPI.Controllers
                     return 0.0;
                 }
             }
-
-            if (targetProduction > 0)
-            {
-                var productionEfficiency = (double)actualProduction / targetProduction * 100.0;
-                return Math.Round((timeEfficiency + productionEfficiency) / 2.0, 1);
-            }
-
             return Math.Round(timeEfficiency, 1);
         }
 
@@ -575,30 +647,14 @@ namespace ProductivityAPI.Controllers
                 {
                     var evStart = ev.StartTime;
                     var evEnd = ev.EndTime ?? DateTime.Now;
-                    double duration = 0;
-                    if (shiftStart.HasValue && shiftEnd.HasValue)
-                    {
-                        var dStart = start.Date;
-                        var dEnd = end.Date;
-                        for (var d = dStart; d <= dEnd; d = d.AddDays(1))
-                        {
-                            var dayShiftStart = d.Add(shiftStart.Value.ToTimeSpan());
-                            var dayShiftEnd = d.Add(shiftEnd.Value.ToTimeSpan());
-                            if (dayShiftEnd <= dayShiftStart) dayShiftEnd = dayShiftEnd.AddDays(1);
-                            var overlapStart = evStart > dayShiftStart ? evStart : dayShiftStart;
-                            var overlapEnd = evEnd < dayShiftEnd ? evEnd : dayShiftEnd;
-                            overlapStart = overlapStart < start ? start : overlapStart;
-                            overlapEnd = overlapEnd > end ? end : overlapEnd;
-                            if (overlapEnd > overlapStart)
-                                duration += (overlapEnd - overlapStart).TotalHours;
-                        }
-                    }
-                    else
-                    {
-                        var effStart = evStart < start ? start : evStart;
-                        var effEnd = evEnd > end ? end : evEnd;
-                        duration = (effEnd - effStart).TotalHours;
-                    }
+                    var duration = CalculateEventHoursExcludingShiftBreaks(
+                        evStart,
+                        evEnd,
+                        start,
+                        end,
+                        shiftStart,
+                        shiftEnd,
+                        shiftBreaks);
                     if (duration > 0) breakdownHours += duration;
                 }
 
@@ -609,30 +665,14 @@ namespace ProductivityAPI.Controllers
                 {
                     var evStart = ev.StartTime;
                     var evEnd = ev.EndTime ?? DateTime.Now;
-                    double duration = 0;
-                    if (shiftStart.HasValue && shiftEnd.HasValue)
-                    {
-                        var dStart = start.Date;
-                        var dEnd = end.Date;
-                        for (var d = dStart; d <= dEnd; d = d.AddDays(1))
-                        {
-                            var dayShiftStart = d.Add(shiftStart.Value.ToTimeSpan());
-                            var dayShiftEnd = d.Add(shiftEnd.Value.ToTimeSpan());
-                            if (dayShiftEnd <= dayShiftStart) dayShiftEnd = dayShiftEnd.AddDays(1);
-                            var overlapStart = evStart > dayShiftStart ? evStart : dayShiftStart;
-                            var overlapEnd = evEnd < dayShiftEnd ? evEnd : dayShiftEnd;
-                            overlapStart = overlapStart < start ? start : overlapStart;
-                            overlapEnd = overlapEnd > end ? end : overlapEnd;
-                            if (overlapEnd > overlapStart)
-                                duration += (overlapEnd - overlapStart).TotalHours;
-                        }
-                    }
-                    else
-                    {
-                        var effStart = evStart < start ? start : evStart;
-                        var effEnd = evEnd > end ? end : evEnd;
-                        duration = (effEnd - effStart).TotalHours;
-                    }
+                    var duration = CalculateEventHoursExcludingShiftBreaks(
+                        evStart,
+                        evEnd,
+                        start,
+                        end,
+                        shiftStart,
+                        shiftEnd,
+                        shiftBreaks);
                     if (duration > 0.0001)
                     {
                         string reason = ev.EventType switch
@@ -673,13 +713,16 @@ namespace ProductivityAPI.Controllers
                     machineBreakPolicies,
                     activeShift);
 
+                var machineBreaksUpTo = end.Date == DateTime.Today ? DateTime.Now : (DateTime?)null;
+
                 var machineBreakHours = CalculateMachineBreakHoursForRange(
                     m.Id,
                     start,
                     end,
                     machineShiftAssignments,
                     machineBreakPolicies,
-                    activeShift);
+                    activeShift,
+                    machineBreaksUpTo);
 
                 var machineExcludedBreakHours = CalculateMachineBreakHoursForRange(
                     m.Id,
@@ -688,7 +731,7 @@ namespace ProductivityAPI.Controllers
                     machineShiftAssignments,
                     machineBreakPolicies,
                     activeShift,
-                    null,
+                    machineBreaksUpTo,
                     true);
 
                 // 3. MakineBaşlatılmadıHours 
@@ -875,6 +918,7 @@ namespace ProductivityAPI.Controllers
                         OperatingHours = Math.Round(operatingHours, 2),
                         BreakdownHours = Math.Round(breakdownHours, 2),
                         BreakHours = Math.Round(machineBreakHours, 2),
+                        ExcludedBreakHours = Math.Round(machineExcludedBreakHours, 2),
                         TotalShiftHours = Math.Round(machineTotalShiftHours, 2), // Makine bazlı vardiya süresi
                         DistinctEmployees = actualEmployeeCount, // Toplam çalışan (rapor tarihinde)
                         ActiveEmployees = activeEmployeeCount,
@@ -1654,6 +1698,7 @@ namespace ProductivityAPI.Controllers
         public double OperatingHours { get; set; }
         public double BreakdownHours { get; set; }
         public double BreakHours { get; set; }
+        public double ExcludedBreakHours { get; set; }
         public double IdleHours { get; set; }
         public double MakineBaslatilmadiHours { get; set; } // Makine başlatılmadı süresi
         public double TotalShiftHours { get; set; } // Net vardiya süresi (mola çıkarılmış)
