@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using ProductivityAPI.Data;
 using ProductivityAPI.Models;
+using ProductivityAPI.Services;
 
 namespace ProductivityAPI.Controllers
 {
@@ -10,10 +11,12 @@ namespace ProductivityAPI.Controllers
     public class ShiftsController : ControllerBase
     {
         private readonly ProductivityDbContext _context;
+        private readonly ShiftRevisionService _shiftRevisionService;
 
-        public ShiftsController(ProductivityDbContext context)
+        public ShiftsController(ProductivityDbContext context, ShiftRevisionService shiftRevisionService)
         {
             _context = context;
+            _shiftRevisionService = shiftRevisionService;
         }
 
         // GET: api/shifts
@@ -72,6 +75,7 @@ namespace ProductivityAPI.Controllers
 
             _context.Shifts.Add(shift);
             await _context.SaveChangesAsync();
+            await _shiftRevisionService.SnapshotAfterDefinitionChangeAsync(shift.Id, shift.StartDate);
 
             return CreatedAtAction("GetShift", new { id = shift.Id }, shift);
         }
@@ -151,6 +155,7 @@ namespace ProductivityAPI.Controllers
             try
             {
                 await _context.SaveChangesAsync();
+                await _shiftRevisionService.SnapshotAfterDefinitionChangeAsync(id);
             }
             catch (DbUpdateConcurrencyException)
             {

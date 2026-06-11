@@ -69,17 +69,49 @@ namespace ProductivityAPI.Controllers
 
         // GET: api/dashboard/shift-status
         [HttpGet("shift-status")]
-        public async Task<ActionResult<object>> GetShiftStatus()
+        public async Task<ActionResult<object>> GetShiftStatus([FromQuery] int? machineId = null)
         {
             var now = DateTime.Now;
-            var activeShift = await _context.Shifts.FirstOrDefaultAsync(s => s.IsActive);
-            if (activeShift == null)
+            var today = now.Date;
+            List<Shift> candidateShifts;
+
+            if (machineId.HasValue)
             {
-                return Ok(new { shiftStart = (int?)null, shiftEnd = (int?)null });
+                candidateShifts = await _context.MachineShiftAssignments
+                    .AsNoTracking()
+                    .Where(msa => msa.MachineId == machineId.Value && msa.IsActive &&
+                                  msa.StartDate <= today && msa.EndDate >= today)
+                    .Select(msa => msa.Shift)
+                    .Distinct()
+                    .ToListAsync();
             }
-            return Ok(new {
-                shiftStart = activeShift.StartTime.Hour,
-                shiftEnd = activeShift.EndTime.Hour
+            else
+            {
+                candidateShifts = await _context.Shifts
+                    .AsNoTracking()
+                    .Where(s => s.IsActive)
+                    .ToListAsync();
+            }
+
+            if (candidateShifts.Count == 0)
+            {
+                return Ok(new { shiftStart = (double?)null, shiftEnd = (double?)null, shiftName = (string?)null });
+            }
+
+            var currentShift = ProductivityAPI.Services.ShiftHelper.ResolveShiftAt(now, candidateShifts);
+            if (currentShift == null)
+            {
+                return Ok(new { shiftStart = (double?)null, shiftEnd = (double?)null, shiftName = (string?)null });
+            }
+
+            var window = ProductivityAPI.Services.ShiftHelper.GetContainingShiftWindow(now, currentShift);
+            return Ok(new
+            {
+                shiftStart = currentShift.StartTime.Hour + (currentShift.StartTime.Minute / 60.0),
+                shiftEnd = currentShift.EndTime.Hour + (currentShift.EndTime.Minute / 60.0),
+                shiftName = currentShift.Name,
+                currentShiftStart = window?.Start,
+                currentShiftEnd = window?.End
             });
         }
 

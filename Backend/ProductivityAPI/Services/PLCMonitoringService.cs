@@ -18,6 +18,8 @@ namespace ProductivityAPI.Services
         private readonly Dictionary<int, bool> _previousStates = new();
         // Her makine için sinyal yoksa zamanı tut
         private readonly Dictionary<int, DateTime> _noSignalSince = new();
+        // Makinenin içinde bulunduğu aktif vardiya penceresi (çoklu vardiya geçişi için)
+        private readonly Dictionary<int, string> _machineActiveShiftKey = new();
         private readonly IHubContext<ProductivityHub> _hubContext;
 
         public PLCMonitoringService(
@@ -45,9 +47,9 @@ namespace ProductivityAPI.Services
             var openEvent = await db.MachineEvents.FirstOrDefaultAsync(e => e.MachineId == machineId && e.EndTime == null);
             // Makine planlı, schedule ve vardiya kontrolü
             var machine = await db.Machines.FirstOrDefaultAsync(m => m.Id == machineId);
-            var activeShift = await db.Shifts.FirstOrDefaultAsync(s => s.IsActive);
+            var inAssignedShift = await IsMachineInAssignedShiftAsync(db, machineId, now);
             var nowInSchedule = machine != null && machine.isPlannedToWork && machine.scheduleStartDate.HasValue && machine.scheduleEndDate.HasValue &&
-                DateTime.Now >= machine.scheduleStartDate.Value && DateTime.Now <= machine.scheduleEndDate.Value && ShiftHelper.IsInShift(DateTime.Now, activeShift);
+                now >= machine.scheduleStartDate.Value && now <= machine.scheduleEndDate.Value && inAssignedShift;
 
             // 1. Statü 1 (Aktif) session varken sinyal giderse: Önce Aktif session kapanır, sonra event açılır, yeni session açılmaz!
             if (openSession != null && openSession.Status == MachineSessionStatus.Aktif && !isRunning)
@@ -322,6 +324,191 @@ namespace ProductivityAPI.Services
                 }
         }
 
+        private async Task<List<Shift>> GetMachineAssignedShiftsAsync(ProductivityDbContext db, int machineId, DateTime now)
+        {
+            var assignments = await db.MachineShiftAssignments
+                .AsNoTracking()
+                .Where(msa => msa.MachineId == machineId && msa.IsActive &&
+                              msa.StartDate <= now.Date && msa.EndDate >= now.Date)
+                .Include(msa => msa.Shift)
+                .ToListAsync();
+
+            var shifts = assignments
+                .Where(a => a.Shift != null)
+                .Select(a => a.Shift!)
+                .GroupBy(s => s.Id)
+                .Select(g => g.First())
+                .ToList();
+
+            if (shifts.Count > 0)
+            {
+                return ShiftHelper.OrderShiftsByStart(shifts);
+            }
+
+            var candidates = await db.Shifts
+                .AsNoTracking()
+                .Where(s => s.IsActive && s.StartDate <= now.Date && s.EndDate >= now.Date)
+                .ToListAsync();
+            var fallback = ShiftHelper.ResolveDefaultShift(candidates, now.Date);
+            return fallback != null ? new List<Shift> { fallback } : new List<Shift>();
+        }
+
+        private static async Task<ShiftRevisionLookup> BuildRevisionLookupForDayAsync(
+            ProductivityDbContext db,
+            IEnumerable<Shift> shifts,
+            DateTime day)
+        {
+            var shiftIds = shifts.Select(s => s.Id).Distinct().ToList();
+            if (shiftIds.Count == 0)
+            {
+                return ShiftRevisionLookup.Empty;
+            }
+
+            var revisions = await db.ShiftRevisions
+                .AsNoTracking()
+                .Include(r => r.Breaks)
+                .Where(r => shiftIds.Contains(r.ShiftId)
+                            && r.ValidFrom <= day
+                            && (r.ValidTo == null || r.ValidTo >= day))
+                .ToListAsync();
+
+            return ShiftRevisionLookup.FromRevisions(revisions, day, day);
+        }
+
+        private async Task<bool> IsMachineInAssignedShiftAsync(ProductivityDbContext db, int machineId, DateTime now)
+        {
+            var shifts = await GetMachineAssignedShiftsAsync(db, machineId, now);
+            var revisionLookup = await BuildRevisionLookupForDayAsync(db, shifts, now.Date);
+            return ShiftHelper.ResolveShiftAt(now, shifts, revisionLookup) != null;
+        }
+
+        private async Task<int> CloseOpenMachineActivityAsync(
+            ProductivityDbContext db,
+            int machineId,
+            DateTime endTime,
+            string reason)
+        {
+            var closed = 0;
+
+            var machineSessions = await db.MachineSessions
+                .Where(ms => ms.MachineId == machineId && ms.EndTime == null)
+                .ToListAsync();
+            foreach (var session in machineSessions)
+            {
+                session.EndTime = endTime;
+                session.IsActive = false;
+                session.EndReason = reason;
+                closed++;
+            }
+
+            var workSessions = await db.WorkSessions
+                .Where(ws => ws.MachineId == machineId && ws.EndTime == null)
+                .ToListAsync();
+            foreach (var session in workSessions)
+            {
+                session.EndTime = endTime;
+                session.IsActive = false;
+                session.EndReason = reason;
+                closed++;
+            }
+
+            var machineEvents = await db.MachineEvents
+                .Where(ev => ev.MachineId == machineId && ev.EndTime == null)
+                .ToListAsync();
+            foreach (var ev in machineEvents)
+            {
+                ev.EndTime = endTime;
+                ev.Description = (ev.Description ?? "") + $" ({reason})";
+                closed++;
+            }
+
+            var machineWorkSessionIds = await db.WorkSessions
+                .Where(ws => ws.MachineId == machineId)
+                .Select(ws => ws.Id)
+                .ToListAsync();
+            var workerEvents = await db.WorkerEvents
+                .Where(ev => ev.EndTime == null &&
+                             ev.WorkSessionId.HasValue &&
+                             machineWorkSessionIds.Contains(ev.WorkSessionId.Value))
+                .ToListAsync();
+            foreach (var ev in workerEvents)
+            {
+                ev.EndTime = endTime;
+                closed++;
+            }
+
+            return closed;
+        }
+
+        private static string BuildShiftWindowKey(int shiftId, DateTime windowStart)
+            => $"{shiftId}:{windowStart:yyyyMMddHHmmss}";
+
+        // Biten vardiyanın açık kayıtlarını sınır saatinde kapatır (yeni vardiya başlamadan önce/aynı anda).
+        private async Task<int> CloseMachineActivityAtShiftBoundaryAsync(
+            ProductivityDbContext db,
+            int machineId,
+            DateTime boundaryTime,
+            string reason)
+        {
+            var closed = 0;
+
+            var machineSessions = await db.MachineSessions
+                .Where(ms => ms.MachineId == machineId && ms.EndTime == null && ms.StartTime < boundaryTime)
+                .ToListAsync();
+            foreach (var session in machineSessions)
+            {
+                session.EndTime = boundaryTime;
+                session.IsActive = false;
+                session.EndReason = reason;
+                closed++;
+            }
+
+            var workSessions = await db.WorkSessions
+                .Where(ws => ws.MachineId == machineId && ws.EndTime == null && ws.StartTime < boundaryTime)
+                .ToListAsync();
+            foreach (var session in workSessions)
+            {
+                session.EndTime = boundaryTime;
+                session.IsActive = false;
+                session.EndReason = reason;
+                closed++;
+            }
+
+            var machineEvents = await db.MachineEvents
+                .Where(ev => ev.MachineId == machineId && ev.EndTime == null && ev.StartTime < boundaryTime)
+                .ToListAsync();
+            foreach (var ev in machineEvents)
+            {
+                ev.EndTime = boundaryTime;
+                ev.Description = (ev.Description ?? "") + $" ({reason})";
+                closed++;
+            }
+
+            var workSessionIds = await db.WorkSessions
+                .Where(ws => ws.MachineId == machineId)
+                .Select(ws => ws.Id)
+                .ToListAsync();
+            var workerEvents = await db.WorkerEvents
+                .Where(ev => ev.EndTime == null &&
+                             ev.WorkSessionId.HasValue &&
+                             workSessionIds.Contains(ev.WorkSessionId.Value) &&
+                             ev.StartTime < boundaryTime)
+                .ToListAsync();
+            foreach (var ev in workerEvents)
+            {
+                ev.EndTime = boundaryTime;
+                closed++;
+            }
+
+            return closed;
+        }
+
+        private void ResetMachineShiftRuntimeState(int machineId)
+        {
+            _noSignalSince.Remove(machineId);
+            _previousStates.Remove(machineId);
+        }
+
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)             
         {
             _logger.LogInformation("🚀🚀🚀 [PLCMonitoringService] PLC Monitoring Service BAŞLADI! (Tarih: {Time})", DateTime.Now);
@@ -336,52 +523,72 @@ namespace ProductivityAPI.Services
                         var db = scope.ServiceProvider.GetRequiredService<ProductivityDbContext>();
                         var plcService = scope.ServiceProvider.GetRequiredService<PLCService>();
                         var now = DateTime.Now;
-                        var activeShift = await db.Shifts.FirstOrDefaultAsync(s => s.IsActive);
                         var machines = await db.Machines.Where(m => m.IsActive && m.isPlannedToWork && m.scheduleStartDate.HasValue && m.scheduleEndDate.HasValue).ToListAsync();
-
-                        // MESAI BITISI: Vardiya bittiğinde tüm açık session/event'ları kapat
-                        if (activeShift == null || !ShiftHelper.IsInShift(now, activeShift))
-                        {
-                            var openMachineSessions = await db.MachineSessions.Where(ms => ms.EndTime == null).ToListAsync();
-                            foreach (var ms in openMachineSessions)
-                            {
-                                ms.EndTime = now;
-                                ms.IsActive = false;
-                                ms.EndReason = "Mesai Bitti";
-                                db.MachineSessions.Update(ms);
-                            }
-                            var openWorkSessions = await db.WorkSessions.Where(ws => ws.EndTime == null).ToListAsync();
-                            foreach (var ws in openWorkSessions)
-                            {
-                                ws.EndTime = now;
-                                ws.IsActive = false;
-                                ws.EndReason = "Mesai Bitti";
-                                db.WorkSessions.Update(ws);
-                            }
-                            var openMachineEvents = await db.MachineEvents.Where(e => e.EndTime == null).ToListAsync();
-                            foreach (var ev in openMachineEvents)
-                            {
-                                ev.EndTime = now;
-                                ev.Description = (ev.Description ?? "") + " (Mesai Bitti)";
-                                // EventType mevcut değerini değiştirme (koru)
-                                db.MachineEvents.Update(ev);
-                            }
-                            var openWorkerEvents = await db.WorkerEvents.Where(e => e.EndTime == null).ToListAsync();
-                            foreach (var ev in openWorkerEvents)
-                            {
-                                ev.EndTime = now;
-                                db.WorkerEvents.Update(ev);
-                            }
-                            await db.SaveChangesAsync();
-                            Console.WriteLine($"[MESAI BITTI] Tüm açık session ve event'lar kapatıldı.");
-                            await Task.Delay(2000, stoppingToken);
-                            continue;
-                        }
 
                         foreach (var machine in machines)
                         {
                             if (machine == null || !machine.scheduleStartDate.HasValue || !machine.scheduleEndDate.HasValue)
                                 continue;
+
+                            var assignedShifts = await GetMachineAssignedShiftsAsync(db, machine.Id, now);
+                            var revisionLookup = await BuildRevisionLookupForDayAsync(db, assignedShifts, now.Date);
+                            var currentShift = ShiftHelper.ResolveShiftAt(now, assignedShifts, revisionLookup);
+                            ShiftRevision? currentRevision = currentShift != null
+                                ? revisionLookup.Get(currentShift.Id, now.Date)
+                                : null;
+                            var currentWindow = currentRevision != null
+                                ? ShiftHelper.GetContainingShiftWindow(now, currentRevision)
+                                : currentShift != null
+                                    ? ShiftHelper.GetContainingShiftWindow(now, currentShift)
+                                    : null;
+
+                            if (currentWindow == null)
+                            {
+                                if (_machineActiveShiftKey.TryGetValue(machine.Id, out _))
+                                {
+                                    // Atanmış vardiyalardan biri bitti; sonraki vardiya henüz başlamadı (kısa boşluk olabilir).
+                                    var closedShiftEnd = await CloseOpenMachineActivityAsync(db, machine.Id, now, "Vardiya Bitti");
+                                    if (closedShiftEnd > 0)
+                                    {
+                                        Console.WriteLine($"[VARDIYA BITTI] Makine {machine.Id}: {closedShiftEnd} kayıt kapatıldı (vardiya sonu).");
+                                    }
+                                    _machineActiveShiftKey.Remove(machine.Id);
+                                    ResetMachineShiftRuntimeState(machine.Id);
+                                }
+                                else
+                                {
+                                    // Hiçbir atanmış vardiya penceresinde değil (gerçek mesai dışı).
+                                    var closedOutsideShift = await CloseOpenMachineActivityAsync(db, machine.Id, now, "Mesai Bitti");
+                                    if (closedOutsideShift > 0)
+                                    {
+                                        Console.WriteLine($"[MESAI BITTI] Makine {machine.Id}: {closedOutsideShift} kayıt kapatıldı (atanmış vardiya dışı).");
+                                    }
+                                }
+                                continue;
+                            }
+
+                            var shiftKey = BuildShiftWindowKey(currentShift!.Id, currentWindow.Value.Start);
+                            if (!_machineActiveShiftKey.TryGetValue(machine.Id, out var previousShiftKey) || previousShiftKey != shiftKey)
+                            {
+                                var boundaryReason = _machineActiveShiftKey.ContainsKey(machine.Id)
+                                    ? "Vardiya Bitti"
+                                    : "Vardiya Değişti";
+                                var closedBoundary = await CloseMachineActivityAtShiftBoundaryAsync(
+                                    db,
+                                    machine.Id,
+                                    currentWindow.Value.Start,
+                                    boundaryReason);
+                                if (closedBoundary > 0)
+                                {
+                                    var logTag = boundaryReason == "Vardiya Bitti" ? "VARDIYA BITTI" : "VARDIYA DEĞİŞTİ";
+                                    Console.WriteLine($"[{logTag}] Makine {machine.Id}: {closedBoundary} kayıt kapatıldı → {currentShift.Name}.");
+                                }
+                                if (boundaryReason == "Vardiya Bitti")
+                                {
+                                    ResetMachineShiftRuntimeState(machine.Id);
+                                }
+                                _machineActiveShiftKey[machine.Id] = shiftKey;
+                            }
 
                             // PLAN BITISI: Plan bitiş tarihi geçtiyse ilgili makinenin session/event'larını kapat
                             if (now > machine.scheduleEndDate.Value)

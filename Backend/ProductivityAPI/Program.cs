@@ -30,6 +30,7 @@ builder.Services.AddSignalR();
 builder.Services.AddScoped<IPLCService, PLCService>();
 builder.Services.AddScoped<PLCService>(); // Concrete type for background service
 builder.Services.AddHostedService<PLCMonitoringService>(); // YENİ: PLC polling background service
+builder.Services.AddScoped<ShiftRevisionService>();
 
 // CORS
 builder.Services.AddCors(options =>
@@ -70,6 +71,10 @@ app.MapControllers();
 // PLC Controller aktif
 app.MapHub<ProductivityHub>("/productivityHub");
 
-
+using (var scope = app.Services.CreateScope())
+{
+    var revisionService = scope.ServiceProvider.GetRequiredService<ShiftRevisionService>();
+    await revisionService.EnsureInitialRevisionsAsync();
+}
 
 app.Run();

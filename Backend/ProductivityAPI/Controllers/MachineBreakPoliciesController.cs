@@ -108,6 +108,7 @@ namespace ProductivityAPI.Controllers
         public string ShiftBreakName { get; set; } = string.Empty;
         public TimeOnly StartTime { get; set; }
         public TimeOnly EndTime { get; set; }
+        // true = Mola dahil çalışma; false = Mola dahil değil (kullanılabilir süreden düşülür)
         public bool IncludeInDenominator { get; set; }
         public bool IsActive { get; set; }
         public DateTime CreatedAt { get; set; }
@@ -116,6 +117,7 @@ namespace ProductivityAPI.Controllers
     public class UpsertMachineBreakPolicyRequest
     {
         public int ShiftBreakId { get; set; }
+        // true = Mola dahil çalışma; false = Mola dahil değil
         public bool IncludeInDenominator { get; set; } = true;
         public bool IsActive { get; set; } = true;
     }

@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using ProductivityAPI.Data;
 using ProductivityAPI.Models;
+using ProductivityAPI.Services;
 
 namespace ProductivityAPI.Controllers
 {
@@ -10,10 +11,12 @@ namespace ProductivityAPI.Controllers
     public class ShiftBreaksController : ControllerBase
     {
         private readonly ProductivityDbContext _context;
+        private readonly ShiftRevisionService _shiftRevisionService;
 
-        public ShiftBreaksController(ProductivityDbContext context)
+        public ShiftBreaksController(ProductivityDbContext context, ShiftRevisionService shiftRevisionService)
         {
             _context = context;
+            _shiftRevisionService = shiftRevisionService;
         }
 
         // GET: api/ShiftBreaks/shift/5
@@ -113,6 +116,7 @@ namespace ProductivityAPI.Controllers
 
             _context.ShiftBreaks.Add(shiftBreak);
             await _context.SaveChangesAsync();
+            await _shiftRevisionService.SnapshotAfterDefinitionChangeAsync(request.ShiftId);
 
             return CreatedAtAction("GetShiftBreak", new { id = shiftBreak.Id }, new ShiftBreakDto
             {
@@ -189,6 +193,7 @@ namespace ProductivityAPI.Controllers
             }
 
             await _context.SaveChangesAsync();
+            await _shiftRevisionService.SnapshotAfterDefinitionChangeAsync(shiftBreak.ShiftId);
 
             return NoContent();
         }
@@ -203,8 +208,10 @@ namespace ProductivityAPI.Controllers
                 return NotFound();
             }
 
+            var shiftId = shiftBreak.ShiftId;
             _context.ShiftBreaks.Remove(shiftBreak);
             await _context.SaveChangesAsync();
+            await _shiftRevisionService.SnapshotAfterDefinitionChangeAsync(shiftId);
 
             return NoContent();
         }

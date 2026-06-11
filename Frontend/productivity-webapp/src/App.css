@@ -1065,7 +1065,7 @@ body {
   align-items: flex-start;
   justify-content: flex-end;
   width: 100%;
-  min-height: 300px;
+  min-height: 460px;
   padding: 20px 8px 20px 8px;
 }
 
@@ -1078,6 +1078,60 @@ body {
   flex-direction: column;
   justify-content: center;
   align-items: center;
+  overflow: visible;
+}
+
+.machine-efficiency-chart-svg {
+  overflow: visible;
+}
+
+.machine-efficiency-callout-label {
+  font-size: 11px;
+  font-weight: 600;
+  fill: #334155;
+}
+
+.machine-efficiency-callout-value {
+  font-size: 10px;
+  font-weight: 500;
+  fill: #64748b;
+}
+
+.machine-efficiency-chart-center {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 2px;
+  line-height: 1.15;
+  pointer-events: none;
+  font-family: inherit;
+}
+
+.machine-efficiency-chart-percent {
+  font-size: 26px;
+  font-weight: 800;
+  color: #0f172a;
+  letter-spacing: -0.5px;
+}
+
+.machine-efficiency-chart-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: #475569;
+  padding: 0 8px;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+
+.machine-efficiency-chart-subtitle {
+  font-size: 10px;
+  font-weight: 500;
+  color: #94a3b8;
 }
 
 .machine-efficiency-stats {
