@@ -8,11 +8,14 @@ namespace ProductivityAPI.Controllers
     [Route("api/[controller]")]
     public class AuthController : ControllerBase
     {
+        private const string DefaultBootstrapPassword = "admin123";
         private readonly ProductivityDbContext _context;
+        private readonly IWebHostEnvironment _environment;
 
-        public AuthController(ProductivityDbContext context)
+        public AuthController(ProductivityDbContext context, IWebHostEnvironment environment)
         {
             _context = context;
+            _environment = environment;
         }
 
         [HttpPost("login")]
@@ -30,6 +33,12 @@ namespace ProductivityAPI.Controllers
             if (admin == null)
             {
                 return Unauthorized("Kullanıcı adı veya şifre hatalı.");
+            }
+
+            if (!_environment.IsDevelopment()
+                && string.Equals(admin.Password, DefaultBootstrapPassword, StringComparison.Ordinal))
+            {
+                return Unauthorized("Varsayılan şifre kullanılamaz. Panelden şifrenizi güncelleyin.");
             }
 
             return Ok(new { username = admin.Username, id = admin.Id });

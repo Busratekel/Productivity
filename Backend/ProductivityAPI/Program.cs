@@ -107,12 +107,16 @@ using (var scope = app.Services.CreateScope())
         }
     }
 
-    if (!await db.AdminUsers.AnyAsync())
+    var bootstrapUser = builder.Configuration["AdminBootstrap:Username"];
+    var bootstrapPassword = builder.Configuration["AdminBootstrap:Password"];
+    if (!await db.AdminUsers.AnyAsync()
+        && !string.IsNullOrWhiteSpace(bootstrapUser)
+        && !string.IsNullOrWhiteSpace(bootstrapPassword))
     {
         db.AdminUsers.Add(new AdminUser
         {
-            Username = "admin",
-            Password = "admin123",
+            Username = bootstrapUser.Trim(),
+            Password = bootstrapPassword,
             IsActive = true,
             CreatedAt = DateTime.Now
         });
