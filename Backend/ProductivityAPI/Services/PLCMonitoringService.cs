@@ -48,8 +48,9 @@ namespace ProductivityAPI.Services
             // Makine planlı, schedule ve vardiya kontrolü
             var machine = await db.Machines.FirstOrDefaultAsync(m => m.Id == machineId);
             var inAssignedShift = await IsMachineInAssignedShiftAsync(db, machineId, now);
-            var nowInSchedule = machine != null && machine.isPlannedToWork && machine.scheduleStartDate.HasValue && machine.scheduleEndDate.HasValue &&
-                now >= machine.scheduleStartDate.Value && now <= machine.scheduleEndDate.Value && inAssignedShift;
+            var nowInSchedule = machine != null
+                && IsMachineInScheduleWindow(machine, now)
+                && inAssignedShift;
 
             // 1. Statü 1 (Aktif) session varken sinyal giderse: Önce Aktif session kapanır, sonra event açılır, yeni session açılmaz!
             if (openSession != null && openSession.Status == MachineSessionStatus.Aktif && !isRunning)
@@ -324,6 +325,42 @@ namespace ProductivityAPI.Services
                 }
         }
 
+        private static bool IsMachineInScheduleWindow(Machine machine, DateTime now)
+        {
+            if (!machine.isPlannedToWork
+                || !machine.scheduleStartDate.HasValue
+                || !machine.scheduleEndDate.HasValue)
+            {
+                return false;
+            }
+
+            var day = now.Date;
+            return day >= machine.scheduleStartDate.Value.Date
+                && day <= machine.scheduleEndDate.Value.Date;
+        }
+
+        // Raporlarla aynı mantık: atama yoksa sistem varsayılan vardiyası
+        private static async Task<Shift?> ResolveDefaultShiftForDayAsync(ProductivityDbContext db, DateTime day)
+        {
+            var dayDate = day.Date;
+            var shiftsInRange = await db.Shifts
+                .AsNoTracking()
+                .Where(s => s.StartDate.Date <= dayDate && s.EndDate.Date >= dayDate)
+                .ToListAsync();
+
+            if (shiftsInRange.Count == 0)
+            {
+                shiftsInRange = await db.Shifts
+                    .AsNoTracking()
+                    .Where(s => s.IsActive)
+                    .ToListAsync();
+            }
+
+            return ShiftHelper.ResolveDefaultShift(shiftsInRange, dayDate)
+                ?? shiftsInRange.FirstOrDefault(s => s.IsActive)
+                ?? shiftsInRange.OrderBy(s => s.StartTime).ThenBy(s => s.Id).FirstOrDefault();
+        }
+
         private async Task<List<Shift>> GetMachineAssignedShiftsAsync(ProductivityDbContext db, int machineId, DateTime now)
         {
             var assignments = await db.MachineShiftAssignments
@@ -345,12 +382,14 @@ namespace ProductivityAPI.Services
                 return ShiftHelper.OrderShiftsByStart(shifts);
             }
 
-            var candidates = await db.Shifts
-                .AsNoTracking()
-                .Where(s => s.IsActive && s.StartDate <= now.Date && s.EndDate >= now.Date)
-                .ToListAsync();
-            var fallback = ShiftHelper.ResolveDefaultShift(candidates, now.Date);
-            return fallback != null ? new List<Shift> { fallback } : new List<Shift>();
+            var fallback = await ResolveDefaultShiftForDayAsync(db, now);
+            if (fallback != null)
+            {
+                Console.WriteLine($"[VARSAYILAN VARDIYA] Makine {machineId}: atama yok, {fallback.Name} kullanılıyor.");
+                return new List<Shift> { fallback };
+            }
+
+            return new List<Shift>();
         }
 
         private static async Task<ShiftRevisionLookup> BuildRevisionLookupForDayAsync(
@@ -530,7 +569,28 @@ namespace ProductivityAPI.Services
                             if (machine == null || !machine.scheduleStartDate.HasValue || !machine.scheduleEndDate.HasValue)
                                 continue;
 
+                            if (!IsMachineInScheduleWindow(machine, now))
+                            {
+                                if (_machineActiveShiftKey.Remove(machine.Id))
+                                {
+                                    ResetMachineShiftRuntimeState(machine.Id);
+                                }
+
+                                var closedOutsidePlan = await CloseOpenMachineActivityAsync(db, machine.Id, now, "Planlama Dışı");
+                                if (closedOutsidePlan > 0)
+                                {
+                                    Console.WriteLine($"[PLAN DIŞI] Makine {machine.Id}: {closedOutsidePlan} kayıt kapatıldı (schedule aralığı dışı).");
+                                }
+
+                                continue;
+                            }
+
                             var assignedShifts = await GetMachineAssignedShiftsAsync(db, machine.Id, now);
+                            if (assignedShifts.Count == 0)
+                            {
+                                Console.WriteLine($"[UYARI] Makine {machine.Id}: vardiya ataması yok ve varsayılan vardiya bulunamadı, PLC atlanıyor.");
+                                continue;
+                            }
                             var revisionLookup = await BuildRevisionLookupForDayAsync(db, assignedShifts, now.Date);
                             var currentShift = ShiftHelper.ResolveShiftAt(now, assignedShifts, revisionLookup);
                             ShiftRevision? currentRevision = currentShift != null
@@ -590,8 +650,8 @@ namespace ProductivityAPI.Services
                                 _machineActiveShiftKey[machine.Id] = shiftKey;
                             }
 
-                            // PLAN BITISI: Plan bitiş tarihi geçtiyse ilgili makinenin session/event'larını kapat
-                            if (now > machine.scheduleEndDate.Value)
+                            // PLAN BITISI: Plan bitiş günü geçtiyse ilgili makinenin session/event'larını kapat
+                            if (now.Date > machine.scheduleEndDate.Value.Date)
                             {
                                 var openMachineSession = await db.MachineSessions.FirstOrDefaultAsync(ms => ms.MachineId == machine.Id && ms.EndTime == null);
                                 if (openMachineSession != null)

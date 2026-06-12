@@ -70,8 +70,14 @@ namespace ProductivityAPI.Controllers
                 Description = request.Description,
                 StartDate = request.StartDate,
                 EndDate = request.EndDate,
-                IsActive = true
+                IsActive = true,
+                IsDefault = request.IsDefault
             };
+
+            if (request.IsDefault)
+            {
+                await ClearOtherDefaultShiftsAsync(excludeShiftId: null);
+            }
 
             _context.Shifts.Add(shift);
             await _context.SaveChangesAsync();
@@ -150,6 +156,19 @@ namespace ProductivityAPI.Controllers
                 }
             }
 
+            if (request.IsDefault.HasValue)
+            {
+                if (request.IsDefault.Value)
+                {
+                    await ClearOtherDefaultShiftsAsync(id);
+                    shift.IsDefault = true;
+                }
+                else
+                {
+                    shift.IsDefault = false;
+                }
+            }
+
             _context.Entry(shift).State = EntityState.Modified;
 
             try
@@ -189,6 +208,17 @@ namespace ProductivityAPI.Controllers
             return NoContent();
         }
 
+        private async Task ClearOtherDefaultShiftsAsync(int? excludeShiftId)
+        {
+            var others = await _context.Shifts
+                .Where(s => s.IsDefault && (!excludeShiftId.HasValue || s.Id != excludeShiftId.Value))
+                .ToListAsync();
+            foreach (var other in others)
+            {
+                other.IsDefault = false;
+            }
+        }
+
         private bool ShiftExists(int id)
         {
             return _context.Shifts.Any(e => e.Id == id);
@@ -204,6 +234,7 @@ namespace ProductivityAPI.Controllers
         public DateTime StartDate { get; set; } // Vardiya başlangıç tarihi
         public DateTime EndDate { get; set; }   // Vardiya bitiş tarihi
         public bool IsActive { get; set; } = true;
+        public bool IsDefault { get; set; }
     }
 
     public class UpdateShiftRequest
@@ -215,5 +246,6 @@ namespace ProductivityAPI.Controllers
         public DateTime? StartDate { get; set; }
         public DateTime? EndDate { get; set; }
         public bool? IsActive { get; set; }
+        public bool? IsDefault { get; set; }
     }
 }

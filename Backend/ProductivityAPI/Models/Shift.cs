@@ -27,6 +27,9 @@ namespace ProductivityAPI.Models
 
         public bool IsActive { get; set; } = true;
 
+        /// <summary>Makineye vardiya atanmamışsa sistem bu vardiyayı kullanır (tek kayıt true olmalı).</summary>
+        public bool IsDefault { get; set; } = false;
+
         public DateTime CreatedAt { get; set; } = DateTime.Now;
 
         // Navigation property

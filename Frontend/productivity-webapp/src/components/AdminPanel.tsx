@@ -476,6 +476,112 @@ function scaleBreakdownHoursMap(
   return Object.fromEntries(entries.map(([reason, hours]) => [reason, hours * scale]));
 }
 
+type MachineChartCalloutSpec = {
+  startAngle: number;
+  endAngle: number;
+  color: string;
+  label: string;
+  value: number;
+  percent: string;
+  arcPoint: { x: number; y: number };
+  elbowX: number;
+  labelX: number;
+  labelY: number;
+  isRight: boolean;
+};
+
+function polarToCartesian(cx: number, cy: number, r: number, angle: number) {
+  const rad = (angle - 90) * Math.PI / 180.0;
+  return { x: cx + (r * Math.cos(rad)), y: cy + (r * Math.sin(rad)) };
+}
+
+function buildMachineChartCallouts(
+  arcs: { start: number; end: number; color: string; label: string; value: number }[],
+  chartCx: number,
+  chartCy: number,
+  radius: number,
+  stroke: number,
+  totalPieMin: number,
+  svgSize: number,
+  calloutPadding: number
+): MachineChartCalloutSpec[] {
+  const MIN_SLICE_ANGLE = 2;
+  const LABEL_BLOCK_HEIGHT = 28;
+  const BASE_HORIZONTAL_OFFSET = 30;
+  const HORIZONTAL_STAGGER = 18;
+
+  const specs = arcs
+    .filter((arc) => arc.end > arc.start && arc.value > 0 && (arc.end - arc.start) >= MIN_SLICE_ANGLE)
+    .map((arc) => {
+      const sliceAngle = arc.end - arc.start;
+      const midAngle = arc.start + sliceAngle / 2;
+      const percent = totalPieMin > 0 ? ((arc.value / totalPieMin) * 100).toFixed(1) : '0.0';
+      const arcPoint = polarToCartesian(chartCx, chartCy, radius, midAngle);
+      const elbowPoint = polarToCartesian(chartCx, chartCy, radius + stroke / 2 + 10, midAngle);
+      const isRight = Math.cos((midAngle - 90) * Math.PI / 180) >= 0;
+
+      return {
+        startAngle: arc.start,
+        endAngle: arc.end,
+        color: arc.color,
+        label: arc.label,
+        value: arc.value,
+        percent,
+        arcPoint,
+        elbowX: elbowPoint.x,
+        labelX: elbowPoint.x,
+        labelY: elbowPoint.y,
+        isRight,
+      };
+    });
+
+  const minY = calloutPadding + 12;
+  const maxY = svgSize - calloutPadding - 12;
+
+  const layoutSide = (group: MachineChartCalloutSpec[]) => {
+    if (group.length === 0) return;
+    group.sort((a, b) => a.labelY - b.labelY);
+
+    for (let i = 1; i < group.length; i += 1) {
+      const prev = group[i - 1];
+      const curr = group[i];
+      if (curr.labelY - prev.labelY < LABEL_BLOCK_HEIGHT) {
+        curr.labelY = prev.labelY + LABEL_BLOCK_HEIGHT;
+      }
+    }
+
+    const overflow = group[group.length - 1].labelY - maxY;
+    if (overflow > 0) {
+      group.forEach((item) => { item.labelY -= overflow; });
+    }
+
+    const underflow = minY - group[0].labelY;
+    if (underflow > 0) {
+      group.forEach((item) => { item.labelY += underflow; });
+    }
+
+    for (let i = group.length - 1; i > 0; i -= 1) {
+      const next = group[i];
+      const curr = group[i - 1];
+      if (next.labelY - curr.labelY < LABEL_BLOCK_HEIGHT) {
+        curr.labelY = next.labelY - LABEL_BLOCK_HEIGHT;
+      }
+    }
+
+    group.forEach((spec, index) => {
+      const offset = BASE_HORIZONTAL_OFFSET + (index % 4) * HORIZONTAL_STAGGER;
+      spec.labelX = spec.isRight ? spec.elbowX + offset : spec.elbowX - offset;
+    });
+  };
+
+  const rightSpecs = specs.filter((spec) => spec.isRight);
+  const leftSpecs = specs.filter((spec) => !spec.isRight);
+  layoutSide(rightSpecs);
+  layoutSide(leftSpecs);
+
+  return [...rightSpecs, ...leftSpecs];
+}
+
 function getMachineChartMetrics(
   machines: any[],
   selectedShiftIds: number[],
@@ -784,6 +890,7 @@ interface ShiftFE {
   endTime: string;   // HH:mm:ss veya HH:mm
   description?: string;
   isActive: boolean;
+  isDefault: boolean;
   breaks?: ShiftBreakFE[]; // Vardiya molaları
   startDate?: string;
   endDate?: string;
@@ -870,11 +977,12 @@ const AdminPanel: React.FC = () => {
 
   // Vardiya CRUD state'leri
   const [shifts, setShifts] = useState<ShiftFE[]>([]);
-  const [newShift, setNewShift] = useState<{ name: string; start: string; end: string; startDate: string; endDate: string; description?: string }>({ name: '', start: '08:00', end: '16:00', startDate: '', endDate: '', description: '' });
+  const [newShift, setNewShift] = useState<{ name: string; start: string; end: string; startDate: string; endDate: string; description?: string; isDefault: boolean }>({ name: '', start: '08:00', end: '16:00', startDate: '', endDate: '', description: '', isDefault: false });
   const [editRows, setEditRows] = useState<Record<number, { name: string; start: string; end: string; description?: string; startDate?: string; endDate?: string }>>({});
   const [isSavingShift, setIsSavingShift] = useState(false);
   const [showNewShift, setShowNewShift] = useState(false);
   const [togglingShiftId, setTogglingShiftId] = useState<number | null>(null);
+  const [togglingDefaultShiftId, setTogglingDefaultShiftId] = useState<number | null>(null);
   const [editingShift, setEditingShift] = useState<ShiftFE | null>(null);
   const [showShiftBreaksModal, setShowShiftBreaksModal] = useState(false);
   const [shiftBreaks, setShiftBreaks] = useState<ShiftBreakFE[]>([]);
@@ -1141,6 +1249,7 @@ const AdminPanel: React.FC = () => {
           endTime: typeof s.endTime === 'string' ? s.endTime : `${String(s.endTime?.hour ?? '16').padStart(2, '0')}:${String(s.endTime?.minute ?? '00').padStart(2, '0')}:00`,
           description: s.description,
           isActive: s.isActive ?? true,
+          isDefault: s.isDefault ?? false,
           startDate: s.startDate ? s.startDate.substring(0, 10) : '',
           endDate: s.endDate ? s.endDate.substring(0, 10) : ''
         }));
@@ -1185,14 +1294,15 @@ const AdminPanel: React.FC = () => {
         endTime: toApiTime(newShift.end),
         startDate: newShift.startDate,
         endDate: newShift.endDate,
-        description: newShift.description || ''
+        description: newShift.description || '',
+        isDefault: newShift.isDefault
       };
       const res = await fetch('http://localhost:7001/api/shifts', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
       });
       if (res.ok) {
         setSuccess('Vardiya oluşturuldu');
-        setNewShift({ name: '', start: '08:00', end: '16:00', startDate: '', endDate: '', description: '' });
+        setNewShift({ name: '', start: '08:00', end: '16:00', startDate: '', endDate: '', description: '', isDefault: false });
         await loadShifts();
       } else {
         const msg = await res.text(); setError(`Vardiya oluşturma başarısız: ${msg}`);
@@ -1229,7 +1339,8 @@ const AdminPanel: React.FC = () => {
         description: row.description || '', 
         startDate: row.startDate || null,
         endDate: row.endDate || null,
-        isActive: shifts.find(s => s.id === id)?.isActive ?? true
+        isActive: shifts.find(s => s.id === id)?.isActive ?? true,
+        isDefault: shifts.find(s => s.id === id)?.isDefault ?? false
       };
       const res = await fetch(`http://localhost:7001/api/shifts/${id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       if (res.ok) {
@@ -3749,6 +3860,7 @@ const AdminPanel: React.FC = () => {
                   <th>Başlangıç Saati</th>
                   <th>Bitiş Saati</th>
                   <th>Açıklama</th>
+                  <th>Varsayılan</th>
                   <th>Aktif</th>
                   <th>İşlemler</th>
                 </tr>
@@ -3801,6 +3913,37 @@ const AdminPanel: React.FC = () => {
                         ) : (
                           s.description || '-'
                         )}
+                      </td>
+                      <td>
+                        <div className={`toggle-switch ${togglingDefaultShiftId === s.id ? 'toggle-switch-disabled' : ''}`}>
+                          <input
+                            className="toggle-switch-checkbox"
+                            type="checkbox"
+                            id={`shift-default-toggle-${s.id}`}
+                            checked={s.isDefault}
+                            disabled={togglingDefaultShiftId === s.id}
+                            onChange={async (e) => {
+                              setTogglingDefaultShiftId(s.id);
+                              try {
+                                const res = await fetch(`http://localhost:7001/api/shifts/${s.id}`, {
+                                  method: 'PUT',
+                                  headers: { 'Content-Type': 'application/json' },
+                                  body: JSON.stringify({ isDefault: e.target.checked })
+                                });
+                                if (!res.ok) throw new Error('Varsayılan vardiya güncellenemedi');
+                                await loadShifts();
+                              } catch {
+                                setError('Varsayılan vardiya güncellenemedi');
+                              } finally {
+                                setTogglingDefaultShiftId(null);
+                              }
+                            }}
+                          />
+                          <label className="toggle-switch-label" htmlFor={`shift-default-toggle-${s.id}`}>
+                            <span className="toggle-switch-inner"></span>
+                            <span className="toggle-switch-switch"></span>
+                          </label>
+                        </div>
                       </td>
                       <td>
                         <div className={`toggle-switch ${togglingShiftId === s.id ? 'toggle-switch-disabled' : ''}`}>
@@ -5038,7 +5181,7 @@ const AdminPanel: React.FC = () => {
                 const size = 240;
                 const stroke = 22;
                 const radius = (size - stroke) / 2;
-                const calloutPadding = 92;
+                const calloutPadding = 112;
                 const svgSize = size + calloutPadding * 2;
                 const chartCx = svgSize / 2;
                 const chartCy = svgSize / 2;
@@ -5058,6 +5201,7 @@ const AdminPanel: React.FC = () => {
                   'Ürün Değişimi': '#f59e42',
                   'Elyaf Sarma': '#5e094b',
                   'Tıkanma': '#f51313',
+                  'Kayıtsız Süre': '#cbd5e1',
                 };
                 // Normalize anahtarlarla renk tablosu oluştur
                 const reasonColors: Record<string, string> = {};
@@ -5114,6 +5258,8 @@ const AdminPanel: React.FC = () => {
                 ].filter(Boolean).filter((item) => allowedLabels.includes(item!.label)) as { color: string; label: string; rawMinutes: number }[];
 
                 const totalDowntimeMinutes = downtimeLegendDefs.reduce((acc, item) => acc + item.rawMinutes, 0);
+                const accountedMinutes = operatingMinutes + totalDowntimeMinutes;
+                const unaccountedMinutes = Math.max(0, referenceMinutes - accountedMinutes);
 
                 const legendItems = [
                   {
@@ -5128,6 +5274,12 @@ const AdminPanel: React.FC = () => {
                     value: item.rawMinutes,
                     rawValue: item.rawMinutes,
                   })),
+                  ...(unaccountedMinutes > 0 ? [{
+                    color: reasonColors[norm('Kayıtsız Süre')],
+                    label: 'Kayıtsız Süre',
+                    value: unaccountedMinutes,
+                    rawValue: unaccountedMinutes,
+                  }] : []),
                 ].filter((item) => item.value > 0 || item.label === 'Çalışma');
                 const totalPieMin = referenceMinutes > 0 ? referenceMinutes : legendItems.reduce((a, c) => a + Number(c.value || 0), 0);
 
@@ -5164,11 +5316,6 @@ const AdminPanel: React.FC = () => {
                       <svg width={svgSize} height={svgSize} viewBox={`0 0 ${svgSize} ${svgSize}`} className="machine-efficiency-chart-svg">
                         <circle cx={chartCx} cy={chartCy} r={radius} stroke="#e5e7eb" strokeWidth={stroke} fill="none" />
                         {(() => {
-                          const polarToCartesian = (cx: number, cy: number, r: number, angle: number) => {
-                            const rad = (angle - 90) * Math.PI / 180.0;
-                            return { x: cx + (r * Math.cos(rad)), y: cy + (r * Math.sin(rad)) };
-                          };
-
                           const createArc = (startAngle: number, endAngle: number, color: string, label: string, value: number) => {
                             if (endAngle <= startAngle) return null;
                             if (endAngle - startAngle >= 359.9) {
@@ -5188,41 +5335,31 @@ const AdminPanel: React.FC = () => {
                             );
                           };
 
-                          const createCallout = (startAngle: number, endAngle: number, color: string, label: string, value: number) => {
-                            if (endAngle <= startAngle || value <= 0) return null;
-                            const sliceAngle = endAngle - startAngle;
-                            if (sliceAngle < 6) return null;
-
-                            const midAngle = startAngle + sliceAngle / 2;
-                            const percent = totalPieMin > 0 ? ((value / totalPieMin) * 100).toFixed(1) : '0.0';
-                            const arcPoint = polarToCartesian(chartCx, chartCy, radius, midAngle);
-                            const elbowPoint = polarToCartesian(chartCx, chartCy, radius + stroke / 2 + 10, midAngle);
-                            const isRight = Math.cos((midAngle - 90) * Math.PI / 180) >= 0;
-                            const horizontalOffset = isRight ? 34 : -34;
-                            const labelX = elbowPoint.x + horizontalOffset;
-                            const textAnchor = isRight ? 'start' : 'end';
-                            const shortLabel = label.length > 22 ? `${label.slice(0, 20)}…` : label;
+                          const renderCallout = (spec: MachineChartCalloutSpec) => {
+                            const textAnchor = spec.isRight ? 'start' : 'end';
+                            const textX = spec.labelX + (spec.isRight ? 4 : -4);
+                            const shortLabel = spec.label.length > 22 ? `${spec.label.slice(0, 20)}…` : spec.label;
 
                             return (
-                              <g key={`callout-${label}-${startAngle}`} className="machine-efficiency-callout">
+                              <g key={`callout-${spec.label}-${spec.startAngle}`} className="machine-efficiency-callout">
                                 <polyline
-                                  points={`${arcPoint.x},${arcPoint.y} ${elbowPoint.x},${elbowPoint.y} ${labelX},${elbowPoint.y}`}
+                                  points={`${spec.arcPoint.x},${spec.arcPoint.y} ${spec.elbowX},${spec.labelY} ${spec.labelX},${spec.labelY}`}
                                   fill="none"
-                                  stroke={color}
+                                  stroke={spec.color}
                                   strokeWidth={1.4}
                                   opacity={0.9}
                                 />
-                                <circle cx={arcPoint.x} cy={arcPoint.y} r={2.5} fill={color} />
+                                <circle cx={spec.arcPoint.x} cy={spec.arcPoint.y} r={2.5} fill={spec.color} />
                                 <text
-                                  x={labelX + (isRight ? 4 : -4)}
-                                  y={elbowPoint.y}
+                                  x={textX}
+                                  y={spec.labelY}
                                   textAnchor={textAnchor}
                                   dominantBaseline="middle"
                                   className="machine-efficiency-callout-label"
                                 >
-                                  <tspan x={labelX + (isRight ? 4 : -4)} dy="-0.55em">{shortLabel}</tspan>
-                                  <tspan x={labelX + (isRight ? 4 : -4)} dy="1.15em" className="machine-efficiency-callout-value">
-                                    {fmtHMm(value)} ({percent}%)
+                                  <tspan x={textX} dy="-0.55em">{shortLabel}</tspan>
+                                  <tspan x={textX} dy="1.15em" className="machine-efficiency-callout-value">
+                                    {fmtHMm(spec.value)} ({spec.percent}%)
                                   </tspan>
                                 </text>
                               </g>
@@ -5241,10 +5378,21 @@ const AdminPanel: React.FC = () => {
                             return arc;
                           });
 
+                          const callouts = buildMachineChartCallouts(
+                            arcs,
+                            chartCx,
+                            chartCy,
+                            radius,
+                            stroke,
+                            totalPieMin,
+                            svgSize,
+                            calloutPadding
+                          );
+
                           return (
                             <>
                               {arcs.map((arc) => createArc(arc.start, arc.end, arc.color, arc.label, arc.value))}
-                              {arcs.map((arc) => createCallout(arc.start, arc.end, arc.color, arc.label, arc.value))}
+                              {callouts.map((spec) => renderCallout(spec))}
                             </>
                           );
                         })()}
@@ -6000,6 +6148,19 @@ const AdminPanel: React.FC = () => {
                   style={{ width: '100%' }}
                 />
               </div>
+
+              <div style={{ marginBottom: '20px' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 500, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={editingShift ? editingShift.isDefault : newShift.isDefault}
+                    onChange={(e) => editingShift
+                      ? setEditingShift({ ...editingShift, isDefault: e.target.checked })
+                      : setNewShift({ ...newShift, isDefault: e.target.checked })}
+                  />
+                  Varsayılan vardiya (makineye atama yoksa sistem bunu kullanır)
+                </label>
+              </div>
               
               <div style={{ display: 'flex', gap: '10px' }}>
                 <button 
@@ -6014,7 +6175,8 @@ const AdminPanel: React.FC = () => {
                         startDate: editingShift.startDate,
                         endDate: editingShift.endDate,
                         description: editingShift.description || '',
-                        isActive: editingShift.isActive
+                        isActive: editingShift.isActive,
+                        isDefault: editingShift.isDefault
                       };
                       const res = await fetch(`http://localhost:7001/api/shifts/${editingShift.id}`, {
                         method: 'PUT',

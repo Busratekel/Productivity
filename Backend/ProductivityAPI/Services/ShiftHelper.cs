@@ -99,7 +99,7 @@ namespace ProductivityAPI.Services
         public static List<Shift> OrderShiftsByStart(IEnumerable<Shift> shifts)
             => shifts.OrderBy(s => s.StartTime).ThenBy(s => s.Id).ToList();
 
-        // Makineye özel atama yoksa tek varsayılan vardiya (öncelik: Sabah / gündüz vardiyası)
+        // Makineye özel atama yoksa IsDefault=true olan vardiya; yoksa en erken başlayan aktif vardiya
         public static Shift? ResolveDefaultShift(IEnumerable<Shift> candidates, DateTime day)
         {
             var valid = candidates
@@ -110,11 +110,14 @@ namespace ProductivityAPI.Services
                 return null;
             }
 
-            var sabah = valid.FirstOrDefault(s =>
-                s.Name.Contains("sabah", StringComparison.OrdinalIgnoreCase));
-            if (sabah != null)
+            var markedDefault = valid
+                .Where(s => s.IsDefault)
+                .OrderBy(s => s.StartTime)
+                .ThenBy(s => s.Id)
+                .FirstOrDefault();
+            if (markedDefault != null)
             {
-                return sabah;
+                return markedDefault;
             }
 
             return OrderShiftsByStart(valid).FirstOrDefault();

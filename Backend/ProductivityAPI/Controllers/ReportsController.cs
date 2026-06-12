@@ -632,7 +632,8 @@ namespace ProductivityAPI.Controllers
             return overlapEnd > overlapStart ? (overlapEnd - overlapStart).TotalHours : 0;
         }
 
-        // Makine başlatılmadı: vardiya başı ile ilk Aktif oturum arası (çalışma süresiyle çakışmaz).
+        // Makine başlatılmadı: yalnızca Status=MakineBaşlatılmadı olan MachineSession kayıtları (PLC statü 0).
+        // Vardiya başı–ilk çalışma arası veya kayıtsız boşluk otomatik bu sebebe yazılmaz.
         private static double CalculateMakineBaslatilmadiHoursForWindows(
             List<MachineSession> mSessions,
             List<MachineShiftWindow> windows,
@@ -655,44 +656,13 @@ namespace ProductivityAPI.Controllers
                     continue;
                 }
 
-                DateTime? firstAktifStart = null;
-                var hasAktifInWindow = false;
-                foreach (var session in mSessions.Where(s => s.Status == MachineSessionStatus.Aktif))
-                {
-                    var sessionEnd = session.EndTime ?? reportNow;
-                    if (sessionEnd <= windowStart || session.StartTime >= windowEnd)
+                total += mSessions
+                    .Where(s => s.Status == MachineSessionStatus.MakineBaşlatılmadı)
+                    .Sum(s =>
                     {
-                        continue;
-                    }
-
-                    hasAktifInWindow = true;
-                    var candidate = session.StartTime < windowStart ? windowStart : session.StartTime;
-                    if (!firstAktifStart.HasValue || candidate < firstAktifStart.Value)
-                    {
-                        firstAktifStart = candidate;
-                    }
-                }
-
-                if (hasAktifInWindow && firstAktifStart.HasValue)
-                {
-                    if (firstAktifStart.Value > windowStart)
-                    {
-                        total += (firstAktifStart.Value - windowStart).TotalHours;
-                    }
-                }
-                else
-                {
-                    var mbHours = mSessions
-                        .Where(s => s.Status == MachineSessionStatus.MakineBaşlatılmadı)
-                        .Sum(s =>
-                        {
-                            var sessionEnd = s.EndTime ?? reportNow;
-                            return CalculateOverlapHours(s.StartTime, sessionEnd, windowStart, windowEnd);
-                        });
-
-                    var windowHours = (windowEnd - windowStart).TotalHours;
-                    total += mbHours > 0 ? Math.Min(mbHours, windowHours) : windowHours;
-                }
+                        var sessionEnd = s.EndTime ?? reportNow;
+                        return CalculateOverlapHours(s.StartTime, sessionEnd, windowStart, windowEnd);
+                    });
             }
 
             var shiftHours = windows.Sum(w => Math.Max(0, (w.End - w.Start).TotalHours));

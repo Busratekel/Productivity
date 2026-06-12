@@ -73,8 +73,23 @@ app.MapHub<ProductivityHub>("/productivityHub");
 
 using (var scope = app.Services.CreateScope())
 {
+    var db = scope.ServiceProvider.GetRequiredService<ProductivityDbContext>();
     var revisionService = scope.ServiceProvider.GetRequiredService<ShiftRevisionService>();
     await revisionService.EnsureInitialRevisionsAsync();
+
+    if (!await db.Shifts.AnyAsync(s => s.IsDefault))
+    {
+        var firstActive = await db.Shifts
+            .Where(s => s.IsActive)
+            .OrderBy(s => s.StartTime)
+            .ThenBy(s => s.Id)
+            .FirstOrDefaultAsync();
+        if (firstActive != null)
+        {
+            firstActive.IsDefault = true;
+            await db.SaveChangesAsync();
+        }
+    }
 }
 
 app.Run();
