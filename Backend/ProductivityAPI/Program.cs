@@ -7,8 +7,10 @@ using System.Text.Json.Serialization;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Revert the port back to 7001
-builder.WebHost.UseUrls("http://127.0.0.1:7001");
+if (builder.Environment.IsDevelopment())
+{
+    builder.WebHost.UseUrls("http://127.0.0.1:7001");
+}
 
 // Add services to the container.
 builder.Services.AddControllers().AddJsonOptions(options =>
@@ -57,19 +59,32 @@ if (app.Environment.IsDevelopment())
     app.UseSwaggerUI();
     // HTTPS yönlendirmesini dev ortamda kapalı tut
 }
-else
+else if (builder.Configuration.GetValue<bool>("UseHttpsRedirection"))
 {
     app.UseHttpsRedirection();
 }
 
 app.UseCors("AllowAll");
 
+var wwwrootPath = Path.Combine(app.Environment.ContentRootPath, "wwwroot");
+var serveSpa = Directory.Exists(wwwrootPath) &&
+               File.Exists(Path.Combine(wwwrootPath, "index.html"));
+
+if (serveSpa)
+{
+    app.UseDefaultFiles();
+    app.UseStaticFiles();
+}
+
 app.UseAuthorization();
 
 app.MapControllers();
-
-// PLC Controller aktif
 app.MapHub<ProductivityHub>("/productivityHub");
+
+if (serveSpa)
+{
+    app.MapFallbackToFile("index.html");
+}
 
 using (var scope = app.Services.CreateScope())
 {

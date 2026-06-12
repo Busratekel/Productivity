@@ -1,8 +1,9 @@
 import { io, Socket } from 'socket.io-client';
+import { API_ORIGIN } from '../config/apiBase';
 
 class SocketService {
   private socket: Socket | null = null;
-  private readonly API_URL = 'http://localhost:7001';
+  private readonly API_URL = API_ORIGIN || (typeof window !== 'undefined' ? window.location.origin : '');
 
   connect(): Socket {
     if (!this.socket) {

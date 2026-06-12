@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { API_BASE_URL, apiUrl } from '../config/apiBase';
 
 import api from '../services/api';
 import MachineStartWarnings from './MachineStartWarnings';
@@ -166,7 +167,7 @@ const WorkerInterface: React.FC = () => {
   useEffect(() => {
     const fetchOpenEvents = async () => {
       try {
-        const res = await fetch('http://localhost:7001/api/machineevents/open');
+        const res = await fetch(apiUrl('/api/machineevents/open'));
         if (!res.ok) return;
         const data = await res.json();
         // Sadece reason'ı null olan ve 1 dakikası dolmuş eventler popup adayıdır
@@ -492,7 +493,7 @@ console.log('filteredOpenMachineEvents', filteredOpenMachineEvents);
           // 1 dakika beklemeden event başlatılırken reason 'Tanımsız Duruş' olarak gönder, hemen kapat
           // Makine tekrar çalışmazsa 1 dakika sonra popup açılacak
           let eventIdTemp = null;
-          fetch('http://localhost:7001/api/machineevents/start', {
+          fetch(`${API_BASE_URL}/machineevents/start`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ 
@@ -520,12 +521,12 @@ console.log('filteredOpenMachineEvents', filteredOpenMachineEvents);
                 const elapsed = (nowTimeout - now) / 1000;
                 if (elapsed < 60) {
                   // Otomatik kapat, reason Tanımsız Duruş yap
-                  await fetch('http://localhost:7001/api/machineevents/update-reason', {
+                  await fetch(`${API_BASE_URL}/machineevents/update-reason`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ machineId, eventId, reason: 'Tanımsız Duruş' })
                   });
-                  await fetch('http://localhost:7001/api/machineevents/end', {
+                  await fetch(`${API_BASE_URL}/machineevents/end`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ machineId, eventId })
@@ -542,7 +543,7 @@ console.log('filteredOpenMachineEvents', filteredOpenMachineEvents);
                 setSelectedMachineId(machineId);
                 // Makineyi kilitle (sebep seçilmeden)
                 try {
-                  await fetch(`http://localhost:7001/api/plc/set-machine-lock?machineId=${machineId}&value=true`, { method: 'POST' });
+                  await fetch(apiUrl(`/plc/set-machine-lock?machineId=${machineId}&value=true`), { method: 'POST' });
                 } catch (err) {
                   console.error('Makine kilitleme hatası:', err);
                 }
@@ -574,7 +575,7 @@ console.log('filteredOpenMachineEvents', filteredOpenMachineEvents);
               }
               // Reason güncelle
               try {
-                const res = await fetch('http://localhost:7001/api/machineevents/update-reason', {
+                const res = await fetch(`${API_BASE_URL}/machineevents/update-reason`, {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({ 
@@ -585,7 +586,7 @@ console.log('filteredOpenMachineEvents', filteredOpenMachineEvents);
                 });
                 if (res.ok || res.status === 404) {
                   // Event kapat
-                  await fetch('http://localhost:7001/api/machineevents/end', {
+                  await fetch(`${API_BASE_URL}/machineevents/end`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ machineId, eventId: pending.eventId })
@@ -618,7 +619,7 @@ console.log('filteredOpenMachineEvents', filteredOpenMachineEvents);
 
   const loadMachines = async () => {
     try {
-      const res = await fetch('http://localhost:7001/api/machines');
+      const res = await fetch(apiUrl('/api/machines'));
       if (res.ok) {
         const data = await res.json();
         setMachines(data);
@@ -645,7 +646,7 @@ console.log('filteredOpenMachineEvents', filteredOpenMachineEvents);
     const currentCall = ++loadEmployeesCounterRef.current;
     
     try {
-      const res = await fetch('http://localhost:7001/api/employees');
+      const res = await fetch(apiUrl('/api/employees'));
       if (res.ok) {
         const data = await res.json();
         
@@ -667,7 +668,7 @@ console.log('filteredOpenMachineEvents', filteredOpenMachineEvents);
 
   const syncActiveSessions = async () => {
     try {
-      const res = await fetch('http://localhost:7001/api/worksessions/active');
+      const res = await fetch(apiUrl('/api/worksessions/active'));
       if (res.ok) {
         const sessions = await res.json();
         setActiveSessions(sessions);
@@ -696,7 +697,7 @@ console.log('filteredOpenMachineEvents', filteredOpenMachineEvents);
 
   const loadPLCData = async () => {
     try {
-      const res = await fetch('http://localhost:7001/api/plc/machines');
+      const res = await fetch(apiUrl('/api/plc/machines'));
       if (!res.ok) return;
       const plcData: BackendPlcStatus[] = await res.json();
       
@@ -730,7 +731,7 @@ console.log('filteredOpenMachineEvents', filteredOpenMachineEvents);
   const handleCardLogin = async (cardNumber: string, password: string) => {
     let employee = employees.find(emp => emp.cardNumber === cardNumber);
     try {
-      const clockInRes = await fetch('http://localhost:7001/api/employeeclockins/clock-in', {
+      const clockInRes = await fetch(`${API_BASE_URL}/employeeclockins/clock-in`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ cardNumber, password })
@@ -757,7 +758,7 @@ console.log('filteredOpenMachineEvents', filteredOpenMachineEvents);
     // Çalışanın açık WorkerEvent'i (mola, ihtiyaç molası vs.) var mı kontrol et
     let hasActiveWorkerEvent = false;
     try {
-      const res = await fetch(`http://localhost:7001/api/workerevents/active/${employee.id}`);
+      const res = await fetch(apiUrl(`/workerevents/active/${employee.id}`));
       if (res.ok) {
         const events = await res.json();
         if (Array.isArray(events) && events.length > 0) {
@@ -809,7 +810,7 @@ console.log('filteredOpenMachineEvents', filteredOpenMachineEvents);
     } else if (workArea === 'terzilik') {
       // Terzilik istasyonlarını yükle
       try {
-        const response = await fetch('http://localhost:7001/api/tailoringstations');
+        const response = await fetch(apiUrl('/api/tailoringstations'));
         const data = await response.json();
         setTailoringStations(data);
         setSuccess('Terzilik istasyonu seçin...');
@@ -820,7 +821,7 @@ console.log('filteredOpenMachineEvents', filteredOpenMachineEvents);
     } else if (workArea === 'paketleme') {
       // Paketleme istasyonlarını yükle
       try {
-        const response = await fetch('http://localhost:7001/api/packagingstations');
+        const response = await fetch(apiUrl('/api/packagingstations'));
         const data = await response.json();
         // Sadece aktif (InProgress) veya planlanan (Planned) istasyonları göster
         const activeStations = data.filter((s: any) => 
@@ -857,7 +858,7 @@ console.log('filteredOpenMachineEvents', filteredOpenMachineEvents);
   const loadOrdersForMachine = async (machineId: number) => {
     setLoading(true);
     try {
-      const response = await fetch(`http://localhost:7001/api/productionorders?machineId=${machineId}`);
+      const response = await fetch(apiUrl(`/productionorders?machineId=${machineId}`));
       if (!response.ok) throw new Error('Emirler yüklenemedi');
       const data = await response.json();
       // Sadece Planned ve InProgress emirleri göster
@@ -950,7 +951,7 @@ console.log('filteredOpenMachineEvents', filteredOpenMachineEvents);
       
       // Gerçek API çağrısı - backend'den dönen session'ı kullan
       try {
-        const apiRes = await fetch('http://localhost:7001/api/worksessions/start', {
+        const apiRes = await fetch(`${API_BASE_URL}/worksessions/start`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1023,7 +1024,7 @@ console.log('filteredOpenMachineEvents', filteredOpenMachineEvents);
       // Gerçek API çağrısı - WorkSession başlat ve backend'den dönen session'ı kullan
       let realSession: WorkSession | null = null;
       try {
-        const apiRes = await fetch('http://localhost:7001/api/worksessions/start', {
+        const apiRes = await fetch(`${API_BASE_URL}/worksessions/start`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -1117,7 +1118,7 @@ console.log('filteredOpenMachineEvents', filteredOpenMachineEvents);
       // Makine durduğunda çalışan da durur, reason 'Makine durdu' olmalı
       finalReason =  `${reason}`;
       try {
-        const res = await fetch(`http://localhost:7001/api/machineevents/update-reason`, {
+        const res = await fetch(apiUrl(`/machineevents/update-reason`), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ 
@@ -1152,7 +1153,7 @@ console.log('filteredOpenMachineEvents', filteredOpenMachineEvents);
       if (currentEmployee && (reason === 'Kişisel Mola' || reason === 'İhtiyaç Molası')) {
         try {
           const eventType = reason === 'Kişisel Mola' ? 2 : 4; // WorkerEventType enum: 2=KisiselMola, 4=IhtiyacMolasi
-          await fetch('http://localhost:7001/api/workerevents/start', {
+          await fetch(`${API_BASE_URL}/workerevents/start`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ 
@@ -1179,7 +1180,7 @@ console.log('filteredOpenMachineEvents', filteredOpenMachineEvents);
       // Diğer sebepler → WorkSession sonlandır (üretim alınmayacaksa)
       if (currentEmployee) {
         try {
-          await fetch('http://localhost:7001/api/worksessions/end', {
+          await fetch(`${API_BASE_URL}/worksessions/end`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ employeeId: currentEmployee.id, reason: finalReason, productionCount: null })
@@ -1257,7 +1258,7 @@ console.log('filteredOpenMachineEvents', filteredOpenMachineEvents);
     }
     try {
       if (activeSession && currentEmployee) {
-        await fetch('http://localhost:7001/api/worksessions/end', {
+        await fetch(`${API_BASE_URL}/worksessions/end`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -1316,7 +1317,7 @@ console.log('filteredOpenMachineEvents', filteredOpenMachineEvents);
   useEffect(() => {
     const fetchShiftStatus = async () => {
       try {
-        const res = await fetch('http://localhost:7001/api/dashboard/shift-status');
+        const res = await fetch(apiUrl('/api/dashboard/shift-status'));
         if (res.ok) {
           const data = await res.json();
           setShiftStart(Number(data.shiftStart));

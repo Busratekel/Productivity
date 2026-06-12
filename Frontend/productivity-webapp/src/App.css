@@ -1085,16 +1085,27 @@ body {
   overflow: visible;
 }
 
+.machine-efficiency-callout-bg {
+  fill: #ffffff;
+  fill-opacity: 1;
+  stroke: #e2e8f0;
+  stroke-width: 1;
+}
+
+.machine-efficiency-callout {
+  isolation: isolate;
+}
+
 .machine-efficiency-callout-label {
   font-size: 11px;
   font-weight: 600;
-  fill: #334155;
+  fill: #0f172a;
 }
 
 .machine-efficiency-callout-value {
   font-size: 10px;
-  font-weight: 500;
-  fill: #64748b;
+  font-weight: 600;
+  fill: #1e293b;
 }
 
 .machine-efficiency-chart-center {

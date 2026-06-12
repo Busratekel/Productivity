@@ -114,10 +114,8 @@ namespace ProductivityAPI.Controllers
         public async Task<ActionResult<WorkSession>> StartWorkSession([FromBody] StartWorkSessionRequest request)
          
         {
-            // VARDİYA SAATİ KONTROLÜ EKLENDİ (değişken çakışmasını önlemek için now -> nowShiftCheck)
             var nowShiftCheck = DateTime.Now;
-            var activeShift = await _context.Shifts.FirstOrDefaultAsync(s => s.IsActive && nowShiftCheck.Date >= s.StartDate && nowShiftCheck.Date <= s.EndDate);
-            if (!ShiftHelper.IsInShift(nowShiftCheck, activeShift))
+            if (!await IsWorkAllowedAtAsync(nowShiftCheck, request.MachineId))
             {
                 return BadRequest("Şu anda vardiya saatleri dışında. Session açılamaz.");
             }
@@ -410,6 +408,60 @@ namespace ProductivityAPI.Controllers
             await _context.SaveChangesAsync();
 
             return NoContent();
+        }
+
+        private async Task<bool> IsWorkAllowedAtAsync(DateTime now, int? machineId)
+        {
+            var todayShifts = await _context.Shifts
+                .Where(s => s.IsActive && s.StartDate.Date <= now.Date && s.EndDate.Date >= now.Date)
+                .ToListAsync();
+
+            if (todayShifts.Count == 0)
+            {
+                return false;
+            }
+
+            IEnumerable<Shift> candidates = todayShifts;
+
+            if (machineId.HasValue)
+            {
+                var assignedShiftIds = await _context.MachineShiftAssignments
+                    .Where(a => a.MachineId == machineId.Value)
+                    .Select(a => a.ShiftId)
+                    .ToListAsync();
+
+                if (assignedShiftIds.Count > 0)
+                {
+                    candidates = todayShifts.Where(s => assignedShiftIds.Contains(s.Id)).ToList();
+                    if (!candidates.Any())
+                    {
+                        return false;
+                    }
+                }
+                else
+                {
+                    var defaultShift = ShiftHelper.ResolveDefaultShift(todayShifts, now);
+                    if (defaultShift == null || !ShiftHelper.IsMomentInShiftWindow(now, defaultShift))
+                    {
+                        return false;
+                    }
+
+                    candidates = new[] { defaultShift };
+                }
+            }
+
+            var candidateList = candidates.ToList();
+            var shiftIds = candidateList.Select(s => s.Id).ToList();
+            var revisions = await _context.ShiftRevisions
+                .Where(r => shiftIds.Contains(r.ShiftId)
+                            && r.ValidFrom.Date <= now.Date
+                            && (r.ValidTo == null || r.ValidTo.Value.Date >= now.Date))
+                .ToListAsync();
+            var revisionLookup = revisions.Count > 0
+                ? ShiftRevisionLookup.FromRevisions(revisions, now.Date, now.Date)
+                : ShiftRevisionLookup.Empty;
+
+            return ShiftHelper.ResolveShiftAt(now, candidateList, revisionLookup) != null;
         }
 
         private bool WorkSessionExists(int id)

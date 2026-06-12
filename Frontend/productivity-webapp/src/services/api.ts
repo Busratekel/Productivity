@@ -1,6 +1,7 @@
 import axios from 'axios';
+import { API_BASE_URL } from '../config/apiBase';
 
-const API_BASE_URL = 'http://localhost:7001/api';
+
 
 const api = axios.create({
   baseURL: API_BASE_URL,

@@ -5,8 +5,9 @@ import MachineGroupAdminPanel from './MachineGroupAdminPanel';
 import { useNavigate } from 'react-router-dom';
 import AdminLogin from './AdminLogin';
 import MachineSelectSettings from './MachineSelectSettings';
+import { API_BASE_URL, apiUrl } from '../config/apiBase';
 
-const API_BASE_URL = 'http://localhost:7001/api';
+
 
 type MachineShiftFilterMetrics = {
   efficiency: number;
@@ -136,6 +137,7 @@ function buildShiftCatalogForMetrics(
       startTime: `${String(ws.getHours()).padStart(2, '0')}:${String(ws.getMinutes()).padStart(2, '0')}:00`,
       endTime: `${String(we.getHours()).padStart(2, '0')}:${String(we.getMinutes()).padStart(2, '0')}:00`,
       isActive: true,
+      isDefault: false,
     });
   });
 
@@ -481,14 +483,46 @@ type MachineChartCalloutSpec = {
   endAngle: number;
   color: string;
   label: string;
+  shortLabel: string;
   value: number;
+  valueText: string;
   percent: string;
   arcPoint: { x: number; y: number };
-  elbowX: number;
+  spineX: number;
   labelX: number;
   labelY: number;
+  boxWidth: number;
+  boxHeight: number;
   isRight: boolean;
 };
+
+const CALLOUT_CHAR_WIDTH = 6.8;
+const CALLOUT_BOX_PADDING_X = 14;
+const CALLOUT_BOX_HEIGHT = 38;
+const CALLOUT_BOX_GAP = 10;
+
+function estimateMachineChartCalloutBox(label: string, valueMinutes: number) {
+  const valueText = `${Math.max(0, Math.round(Number(valueMinutes || 0)))} dk`;
+  const shortLabel = label.length > 22 ? `${label.slice(0, 20)}…` : label;
+  const boxWidth = Math.max(shortLabel.length, valueText.length) * CALLOUT_CHAR_WIDTH + CALLOUT_BOX_PADDING_X;
+  return { shortLabel, valueText, boxWidth, boxHeight: CALLOUT_BOX_HEIGHT };
+}
+
+function calloutCenterGap(a: MachineChartCalloutSpec, b: MachineChartCalloutSpec) {
+  return a.boxHeight / 2 + CALLOUT_BOX_GAP + b.boxHeight / 2;
+}
+
+function getCalloutBounds(spec: MachineChartCalloutSpec) {
+  const textX = spec.labelX + (spec.isRight ? 6 : -6);
+  const boxX = spec.isRight ? textX - 4 : textX - spec.boxWidth + 4;
+  const boxY = spec.labelY - spec.boxHeight / 2;
+  return {
+    left: boxX,
+    right: boxX + spec.boxWidth,
+    top: boxY,
+    bottom: boxY + spec.boxHeight,
+  };
+}
 
 function polarToCartesian(cx: number, cy: number, r: number, angle: number) {
   const rad = (angle - 90) * Math.PI / 180.0;
@@ -506,9 +540,9 @@ function buildMachineChartCallouts(
   calloutPadding: number
 ): MachineChartCalloutSpec[] {
   const MIN_SLICE_ANGLE = 2;
-  const LABEL_BLOCK_HEIGHT = 28;
-  const BASE_HORIZONTAL_OFFSET = 30;
-  const HORIZONTAL_STAGGER = 18;
+  const SPINE_GAP = 18;
+  const SPINE_LANE = 6;
+  const LABEL_GAP = 10;
 
   const specs = arcs
     .filter((arc) => arc.end > arc.start && arc.value > 0 && (arc.end - arc.start) >= MIN_SLICE_ANGLE)
@@ -517,45 +551,53 @@ function buildMachineChartCallouts(
       const midAngle = arc.start + sliceAngle / 2;
       const percent = totalPieMin > 0 ? ((arc.value / totalPieMin) * 100).toFixed(1) : '0.0';
       const arcPoint = polarToCartesian(chartCx, chartCy, radius, midAngle);
-      const elbowPoint = polarToCartesian(chartCx, chartCy, radius + stroke / 2 + 10, midAngle);
       const isRight = Math.cos((midAngle - 90) * Math.PI / 180) >= 0;
+      const box = estimateMachineChartCalloutBox(arc.label, arc.value);
+      const spineX = isRight
+        ? chartCx + radius + stroke / 2 + SPINE_GAP
+        : chartCx - radius - stroke / 2 - SPINE_GAP;
 
       return {
         startAngle: arc.start,
         endAngle: arc.end,
         color: arc.color,
         label: arc.label,
+        shortLabel: box.shortLabel,
         value: arc.value,
+        valueText: box.valueText,
         percent,
         arcPoint,
-        elbowX: elbowPoint.x,
-        labelX: elbowPoint.x,
-        labelY: elbowPoint.y,
+        spineX,
+        labelX: spineX,
+        labelY: arcPoint.y,
+        boxWidth: box.boxWidth,
+        boxHeight: box.boxHeight,
         isRight,
       };
     });
 
-  const minY = calloutPadding + 12;
-  const maxY = svgSize - calloutPadding - 12;
+  const minY = calloutPadding + specs.reduce((max, spec) => Math.max(max, spec.boxHeight / 2), 12);
+  const maxY = svgSize - calloutPadding - specs.reduce((max, spec) => Math.max(max, spec.boxHeight / 2), 12);
 
-  const layoutSide = (group: MachineChartCalloutSpec[]) => {
+  const layoutSide = (group: MachineChartCalloutSpec[], isRight: boolean) => {
     if (group.length === 0) return;
     group.sort((a, b) => a.labelY - b.labelY);
 
     for (let i = 1; i < group.length; i += 1) {
       const prev = group[i - 1];
       const curr = group[i];
-      if (curr.labelY - prev.labelY < LABEL_BLOCK_HEIGHT) {
-        curr.labelY = prev.labelY + LABEL_BLOCK_HEIGHT;
+      const minGap = calloutCenterGap(prev, curr);
+      if (curr.labelY - prev.labelY < minGap) {
+        curr.labelY = prev.labelY + minGap;
       }
     }
 
-    const overflow = group[group.length - 1].labelY - maxY;
+    const overflow = group[group.length - 1].labelY + group[group.length - 1].boxHeight / 2 - maxY;
     if (overflow > 0) {
       group.forEach((item) => { item.labelY -= overflow; });
     }
 
-    const underflow = minY - group[0].labelY;
+    const underflow = minY - (group[0].labelY - group[0].boxHeight / 2);
     if (underflow > 0) {
       group.forEach((item) => { item.labelY += underflow; });
     }
@@ -563,21 +605,28 @@ function buildMachineChartCallouts(
     for (let i = group.length - 1; i > 0; i -= 1) {
       const next = group[i];
       const curr = group[i - 1];
-      if (next.labelY - curr.labelY < LABEL_BLOCK_HEIGHT) {
-        curr.labelY = next.labelY - LABEL_BLOCK_HEIGHT;
+      const minGap = calloutCenterGap(curr, next);
+      if (next.labelY - curr.labelY < minGap) {
+        curr.labelY = next.labelY - minGap;
       }
     }
 
+    const baseSpineX = group[0].spineX;
+    const laneSpan = Math.max(0, group.length - 1) * SPINE_LANE;
+    const labelColumnX = isRight
+      ? baseSpineX + laneSpan + LABEL_GAP - 2
+      : baseSpineX - laneSpan - LABEL_GAP + 2;
+
     group.forEach((spec, index) => {
-      const offset = BASE_HORIZONTAL_OFFSET + (index % 4) * HORIZONTAL_STAGGER;
-      spec.labelX = spec.isRight ? spec.elbowX + offset : spec.elbowX - offset;
+      spec.spineX = isRight ? baseSpineX + index * SPINE_LANE : baseSpineX - index * SPINE_LANE;
+      spec.labelX = labelColumnX;
     });
   };
 
   const rightSpecs = specs.filter((spec) => spec.isRight);
   const leftSpecs = specs.filter((spec) => !spec.isRight);
-  layoutSide(rightSpecs);
-  layoutSide(leftSpecs);
+  layoutSide(rightSpecs, true);
+  layoutSide(leftSpecs, false);
 
   return [...rightSpecs, ...leftSpecs];
 }
@@ -1125,11 +1174,11 @@ const AdminPanel: React.FC = () => {
     const interval = setInterval(async () => {
       try {
         const [activeSessionsRes, employeesRes, machinesRes, activeClockInsRes] = await Promise.all([
-          fetch('http://localhost:7001/api/worksessions/active'),
-          fetch('http://localhost:7001/api/employees'),
-          fetch('http://localhost:7001/api/machines'),
-          fetch('http://localhost:7001/api/employeeclockins/active'), // ClockIn'leri de al
-          fetch('http://localhost:7001/api/worksessions/ended')
+          fetch(apiUrl('/api/worksessions/active')),
+          fetch(apiUrl('/api/employees')),
+          fetch(apiUrl('/api/machines')),
+          fetch(apiUrl('/api/employeeclockins/active')), // ClockIn'leri de al
+          fetch(apiUrl('/api/worksessions/ended'))
         ]);
 
         if (!activeSessionsRes.ok) throw new Error('Aktif oturumlar yüklenemedi.');
@@ -1186,7 +1235,7 @@ const AdminPanel: React.FC = () => {
 
 
         if (showAllSessions) {
-          const endedRes = await fetch('http://localhost:7001/api/worksessions/ended');
+          const endedRes = await fetch(apiUrl('/api/worksessions/ended'));
           if (endedRes.ok) setEndedSessions(await endedRes.json());
         }
       } catch (error) {
@@ -1239,7 +1288,7 @@ const AdminPanel: React.FC = () => {
   // Vardiya CRUD functions
   const loadShifts = async () => {
     try {
-      const res = await fetch('http://localhost:7001/api/shifts');
+      const res = await fetch(apiUrl('/api/shifts'));
       if (res.ok) {
         const data = await res.json();
         const mapped: ShiftFE[] = data.map((s: any) => ({
@@ -1265,7 +1314,7 @@ const AdminPanel: React.FC = () => {
   // Vardiya molalarını yükle
   const loadShiftBreaks = async (shiftId: number) => {
     try {
-      const res = await fetch(`http://localhost:7001/api/shiftbreaks/shift/${shiftId}`);
+      const res = await fetch(apiUrl(`/shiftbreaks/shift/${shiftId}`));
       if (res.ok) {
         const breaks: ShiftBreakFE[] = await res.json();
         setShiftBreaks(breaks.map(b => ({
@@ -1297,7 +1346,7 @@ const AdminPanel: React.FC = () => {
         description: newShift.description || '',
         isDefault: newShift.isDefault
       };
-      const res = await fetch('http://localhost:7001/api/shifts', {
+      const res = await fetch(`${API_BASE_URL}/shifts`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
       });
       if (res.ok) {
@@ -1342,7 +1391,7 @@ const AdminPanel: React.FC = () => {
         isActive: shifts.find(s => s.id === id)?.isActive ?? true,
         isDefault: shifts.find(s => s.id === id)?.isDefault ?? false
       };
-      const res = await fetch(`http://localhost:7001/api/shifts/${id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const res = await fetch(apiUrl(`/shifts/${id}`), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       if (res.ok) {
         setSuccess('Vardiya güncellendi');
         cancelEditShift(id);
@@ -1358,7 +1407,7 @@ const AdminPanel: React.FC = () => {
   const deleteShift = async (id: number) => {
     if (!confirm('Bu vardiyayı silmek istiyor musunuz?')) return;
     try {
-      const res = await fetch(`http://localhost:7001/api/shifts/${id}`, { method: 'DELETE' });
+      const res = await fetch(apiUrl(`/shifts/${id}`), { method: 'DELETE' });
       if (res.ok) { 
         setSuccess('Vardiya silindi'); 
         await loadShifts(); 
@@ -1377,7 +1426,7 @@ const AdminPanel: React.FC = () => {
   const loadAllShiftBreaks = async (): Promise<ShiftBreakFE[]> => {
     try {
       // Önce vardiyaları yükle
-      const shiftsRes = await fetch('http://localhost:7001/api/shifts');
+      const shiftsRes = await fetch(apiUrl('/api/shifts'));
       if (!shiftsRes.ok) {
         setAllShiftBreaks([]);
         return [];
@@ -1387,7 +1436,7 @@ const AdminPanel: React.FC = () => {
       // Tüm vardiyaları yükle ve her birinin molalarını al
       const allBreaks: ShiftBreakFE[] = [];
       for (const shift of shiftsData) {
-        const res = await fetch(`http://localhost:7001/api/shiftbreaks/shift/${shift.id}`);
+        const res = await fetch(apiUrl(`/shiftbreaks/shift/${shift.id}`));
         if (res.ok) {
           const breaks: ShiftBreakFE[] = await res.json();
           allBreaks.push(...breaks.map(b => ({
@@ -1413,7 +1462,7 @@ const AdminPanel: React.FC = () => {
     try {
       const [breaks, shiftRes, policyRes, assignmentRes] = await Promise.all([
         loadAllShiftBreaks(),
-        fetch('http://localhost:7001/api/shifts'),
+        fetch(apiUrl('/api/shifts')),
         fetch(`${API_BASE_URL}/machinebreakpolicies/machine/${machine.id}`),
         fetch(`${API_BASE_URL}/machineshiftassignments/machine/${machine.id}`)
       ]);
@@ -1500,7 +1549,7 @@ const AdminPanel: React.FC = () => {
   const openMachineShiftModal = async (machine: Machine) => {
     try {
       const [shiftRes, assignmentRes] = await Promise.all([
-        fetch('http://localhost:7001/api/shifts'),
+        fetch(apiUrl('/api/shifts')),
         fetch(`${API_BASE_URL}/machineshiftassignments/machine/${machine.id}`)
       ]);
 
@@ -1639,7 +1688,7 @@ const AdminPanel: React.FC = () => {
         startTime: toApiTime(newBreakForTable.start),
         endTime: toApiTime(newBreakForTable.end)
       };
-      const res = await fetch('http://localhost:7001/api/shiftbreaks', {
+      const res = await fetch(`${API_BASE_URL}/shiftbreaks`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body)
@@ -1693,7 +1742,7 @@ const AdminPanel: React.FC = () => {
         startTime: toApiTime(row.start),
         endTime: toApiTime(row.end)
       };
-      const res = await fetch(`http://localhost:7001/api/shiftbreaks/${id}`, {
+      const res = await fetch(apiUrl(`/shiftbreaks/${id}`), {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body)
@@ -1720,7 +1769,7 @@ const AdminPanel: React.FC = () => {
     }
     if (!confirm('Bu molayı silmek istiyor musunuz?')) return;
     try {
-      const res = await fetch(`http://localhost:7001/api/shiftbreaks/${id}`, { method: 'DELETE' });
+      const res = await fetch(apiUrl(`/shiftbreaks/${id}`), { method: 'DELETE' });
       if (res.ok) {
         setSuccess('Mola silindi');
         await loadAllShiftBreaks();
@@ -1757,9 +1806,9 @@ const AdminPanel: React.FC = () => {
     try {
       // Gerçek API çağrıları
       const [employeesResponse, machinesResponse, activeClockInsResponse] = await Promise.all([
-        fetch('http://localhost:7001/api/employees'),
-        fetch('http://localhost:7001/api/machines'),
-        fetch('http://localhost:7001/api/employeeclockins/active')
+        fetch(apiUrl('/api/employees')),
+        fetch(apiUrl('/api/machines')),
+        fetch(apiUrl('/api/employeeclockins/active'))
       ]);
 
       if (!employeesResponse.ok) {
@@ -1777,14 +1826,14 @@ const AdminPanel: React.FC = () => {
       const activeClockIns = await activeClockInsResponse.json();
       
       // Aktif WorkSession'ları al
-      const activeSessionsResponse = await fetch('http://localhost:7001/api/worksessions/active');
+      const activeSessionsResponse = await fetch(apiUrl('/api/worksessions/active'));
       const activeSessions = activeSessionsResponse.ok ? await activeSessionsResponse.json() : [];
 
       // Sonlanan WorkSession'ları al (son 7 gün)
       const endDate = new Date();
       const startDate = new Date();
       startDate.setDate(startDate.getDate() - 7);
-      const endedSessionsResponse = await fetch(`http://localhost:7001/api/worksessions/ended?start=${startDate.toISOString()}&end=${endDate.toISOString()}`);
+      const endedSessionsResponse = await fetch(apiUrl(`/worksessions/ended?start=${startDate.toISOString()}&end=${endDate.toISOString()}`));
       const endedSessions = endedSessionsResponse.ok ? await endedSessionsResponse.json() : [];
       setEndedSessions(endedSessions);
 
@@ -1823,7 +1872,7 @@ const AdminPanel: React.FC = () => {
       // Makine listesini PLC durumu ile zenginleştir
       let enriched = machinesData as any[];
       try {
-        const plcRes = await fetch('http://localhost:7001/api/plc/machines');
+        const plcRes = await fetch(apiUrl('/api/plc/machines'));
         if (plcRes.ok) {
           const plc = await plcRes.json();
           enriched = machinesData.map((m: any) => {
@@ -1852,7 +1901,7 @@ const AdminPanel: React.FC = () => {
     
     const interval = setInterval(async () => {
       try {
-        const res = await fetch('http://localhost:7001/api/plc/machines');
+        const res = await fetch(apiUrl('/api/plc/machines'));
         if (res.ok) {
           const plc = await res.json();
           setMachines(prev => {
@@ -1919,8 +1968,8 @@ const AdminPanel: React.FC = () => {
     try {
       // Sadece aktif (EndTime null) oturumlar ve isim eşlemesi
       const [activeRes, employeesRes] = await Promise.all([
-        fetch('http://localhost:7001/api/worksessions/active'),
-        fetch('http://localhost:7001/api/employees')
+        fetch(apiUrl('/api/worksessions/active')),
+        fetch(apiUrl('/api/employees'))
       ]);
       if (!activeRes.ok || !employeesRes.ok) { setMachineEmployees([]); return; }
       const [activeSessions, employeesAll] = await Promise.all([activeRes.json(), employeesRes.json()]);
@@ -2196,11 +2245,11 @@ const AdminPanel: React.FC = () => {
       const planned = machineChartPlannedFilter;
       const faults = machineChartFaultFilter;
       const [mRes, eRes, poRes, tsRes, psRes] = await Promise.all([
-        fetch(`http://localhost:7001/api/reports/machines?start=${startParam}&end=${endParam}&planned=${planned}&faults=${faults}`),
-        fetch(`http://localhost:7001/api/reports/employees?start=${startParam}&end=${endParam}`),
-        fetch(`http://localhost:7001/api/productionorders?startDate=${reportStart}&endDate=${reportEnd}`),
-        fetch(`http://localhost:7001/api/tailoringstations?startDate=${reportStart}&endDate=${reportEnd}`),
-        fetch(`http://localhost:7001/api/packagingstations?startDate=${reportStart}&endDate=${reportEnd}`)
+        fetch(apiUrl(`/reports/machines?start=${startParam}&end=${endParam}&planned=${planned}&faults=${faults}`)),
+        fetch(apiUrl(`/reports/employees?start=${startParam}&end=${endParam}`)),
+        fetch(apiUrl(`/productionorders?startDate=${reportStart}&endDate=${reportEnd}`)),
+        fetch(apiUrl(`/tailoringstations?startDate=${reportStart}&endDate=${reportEnd}`)),
+        fetch(apiUrl(`/packagingstations?startDate=${reportStart}&endDate=${reportEnd}`))
       ]);
       if (mRes.ok) {
         const machineData = await mRes.json();
@@ -2281,7 +2330,7 @@ const AdminPanel: React.FC = () => {
   useEffect(() => {
     const loadActiveShift = async () => {
       try {
-        const res = await fetch('http://localhost:7001/api/shifts');
+        const res = await fetch(apiUrl('/api/shifts'));
         if (!res.ok) { setActiveShiftHours(0); return; }
         const shifts = await res.json();
         const active = (shifts || []).find((s: any) => s.isActive);
@@ -2305,7 +2354,7 @@ const AdminPanel: React.FC = () => {
   useEffect(() => {
     const loadShiftStatus = async () => {
       try {
-        const res = await fetch('http://localhost:7001/api/dashboard/shift-status');
+        const res = await fetch(apiUrl('/api/dashboard/shift-status'));
         if (!res.ok) return;
         const data = await res.json();
         setShiftStatus({
@@ -3925,7 +3974,7 @@ const AdminPanel: React.FC = () => {
                             onChange={async (e) => {
                               setTogglingDefaultShiftId(s.id);
                               try {
-                                const res = await fetch(`http://localhost:7001/api/shifts/${s.id}`, {
+                                const res = await fetch(apiUrl(`/shifts/${s.id}`), {
                                   method: 'PUT',
                                   headers: { 'Content-Type': 'application/json' },
                                   body: JSON.stringify({ isDefault: e.target.checked })
@@ -3956,7 +4005,7 @@ const AdminPanel: React.FC = () => {
                             onChange={async (e) => {
                               setTogglingShiftId(s.id);
                               try {
-                                const res = await fetch(`http://localhost:7001/api/shifts/${s.id}`, {
+                                const res = await fetch(apiUrl(`/shifts/${s.id}`), {
                                   method: 'PUT',
                                   headers: { 'Content-Type': 'application/json' },
                                   body: JSON.stringify({ isActive: e.target.checked })
@@ -5335,31 +5384,64 @@ const AdminPanel: React.FC = () => {
                             );
                           };
 
-                          const renderCallout = (spec: MachineChartCalloutSpec) => {
-                            const textAnchor = spec.isRight ? 'start' : 'end';
-                            const textX = spec.labelX + (spec.isRight ? 4 : -4);
-                            const shortLabel = spec.label.length > 22 ? `${spec.label.slice(0, 20)}…` : spec.label;
+                          const renderCalloutShape = (spec: MachineChartCalloutSpec) => {
+                            const bounds = getCalloutBounds(spec);
+                            const boxY = spec.labelY - spec.boxHeight / 2;
+                            const connectorX = spec.isRight ? bounds.left : bounds.right;
+                            const linePoints = [
+                              `${spec.arcPoint.x},${spec.arcPoint.y}`,
+                              `${spec.spineX},${spec.arcPoint.y}`,
+                              `${spec.spineX},${spec.labelY}`,
+                              `${connectorX},${spec.labelY}`,
+                            ].join(' ');
 
                             return (
-                              <g key={`callout-${spec.label}-${spec.startAngle}`} className="machine-efficiency-callout">
+                              <g key={`callout-shape-${spec.label}-${spec.startAngle}`} className="machine-efficiency-callout">
                                 <polyline
-                                  points={`${spec.arcPoint.x},${spec.arcPoint.y} ${spec.elbowX},${spec.labelY} ${spec.labelX},${spec.labelY}`}
+                                  points={linePoints}
                                   fill="none"
                                   stroke={spec.color}
                                   strokeWidth={1.4}
                                   opacity={0.9}
                                 />
                                 <circle cx={spec.arcPoint.x} cy={spec.arcPoint.y} r={2.5} fill={spec.color} />
+                                <rect
+                                  x={bounds.left}
+                                  y={boxY}
+                                  width={spec.boxWidth}
+                                  height={spec.boxHeight}
+                                  rx={5}
+                                  className="machine-efficiency-callout-bg"
+                                />
+                              </g>
+                            );
+                          };
+
+                          const renderCalloutLabel = (spec: MachineChartCalloutSpec, index: number) => {
+                            const textAnchor = spec.isRight ? 'start' : 'end';
+                            const textX = spec.labelX + (spec.isRight ? 6 : -6);
+                            const boxX = spec.isRight ? textX - 4 : textX - spec.boxWidth + 4;
+                            const boxY = spec.labelY - spec.boxHeight / 2;
+                            const clipId = `machine-callout-clip-${index}`;
+
+                            return (
+                              <g key={`callout-label-${spec.label}-${spec.startAngle}`}>
+                                <defs>
+                                  <clipPath id={clipId}>
+                                    <rect x={boxX} y={boxY} width={spec.boxWidth} height={spec.boxHeight} rx={5} />
+                                  </clipPath>
+                                </defs>
                                 <text
                                   x={textX}
                                   y={spec.labelY}
                                   textAnchor={textAnchor}
                                   dominantBaseline="middle"
                                   className="machine-efficiency-callout-label"
+                                  clipPath={`url(#${clipId})`}
                                 >
-                                  <tspan x={textX} dy="-0.55em">{shortLabel}</tspan>
+                                  <tspan x={textX} dy="-0.55em">{spec.shortLabel}</tspan>
                                   <tspan x={textX} dy="1.15em" className="machine-efficiency-callout-value">
-                                    {fmtHMm(spec.value)} ({spec.percent}%)
+                                    {spec.valueText}
                                   </tspan>
                                 </text>
                               </g>
@@ -5392,7 +5474,8 @@ const AdminPanel: React.FC = () => {
                           return (
                             <>
                               {arcs.map((arc) => createArc(arc.start, arc.end, arc.color, arc.label, arc.value))}
-                              {callouts.map((spec) => renderCallout(spec))}
+                              {callouts.map((spec) => renderCalloutShape(spec))}
+                              {callouts.map((spec, index) => renderCalloutLabel(spec, index))}
                             </>
                           );
                         })()}
@@ -5452,7 +5535,7 @@ const AdminPanel: React.FC = () => {
                       <div style={{ display:'flex', alignItems:'center', gap:'8px' }}>
                         <span title="MachineSession kayıtlarının toplam süresi" style={{ width:16, height:16, background:'#16a34a', display:'inline-block', borderRadius:3, cursor:'help' }}></span>
                         <span style={{ fontSize: '18px', color:'#16a34a' }}>&rarr;</span>
-                        <span style={{ fontSize: '14px', fontWeight: '600' }}>Çalışma (dk): <strong>{fmtHMm(operatingMinutes)}</strong></span>
+                        <span style={{ fontSize: '14px', fontWeight: '600' }}>Toplam Çalışma (dk): <strong>{fmtHMm(operatingMinutes)}</strong></span>
                       </div>
                       {/* <div style={{ display:'flex', alignItems:'center', gap:'8px' }}>
                         <span title={gosterilecekVerimlilikLabel} style={{ width:16, height:16, background:'#8b5cf6', display:'inline-block', borderRadius:3, cursor:'help' }}></span>
@@ -6178,7 +6261,7 @@ const AdminPanel: React.FC = () => {
                         isActive: editingShift.isActive,
                         isDefault: editingShift.isDefault
                       };
-                      const res = await fetch(`http://localhost:7001/api/shifts/${editingShift.id}`, {
+                      const res = await fetch(apiUrl(`/shifts/${editingShift.id}`), {
                         method: 'PUT',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify(body)
