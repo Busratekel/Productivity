@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using ProductivityAPI.Data;
 using ProductivityAPI.Hubs;
+using ProductivityAPI.Models;
 using ProductivityAPI.Services;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -104,6 +105,18 @@ using (var scope = app.Services.CreateScope())
             firstActive.IsDefault = true;
             await db.SaveChangesAsync();
         }
+    }
+
+    if (!await db.AdminUsers.AnyAsync())
+    {
+        db.AdminUsers.Add(new AdminUser
+        {
+            Username = "admin",
+            Password = "admin123",
+            IsActive = true,
+            CreatedAt = DateTime.Now
+        });
+        await db.SaveChangesAsync();
     }
 }
 

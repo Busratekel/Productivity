@@ -36,10 +36,19 @@ namespace ProductivityAPI.Data
         public DbSet<MachineBreakPolicy> MachineBreakPolicies { get; set; }
         public DbSet<ShiftRevision> ShiftRevisions { get; set; }
         public DbSet<ShiftRevisionBreak> ShiftRevisionBreaks { get; set; }
+        public DbSet<AdminUser> AdminUsers { get; set; }
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             base.OnModelCreating(modelBuilder);
+
+            modelBuilder.Entity<AdminUser>(entity =>
+            {
+                entity.HasKey(u => u.Id);
+                entity.HasIndex(u => u.Username).IsUnique();
+                entity.Property(u => u.Username).IsRequired().HasMaxLength(100);
+                entity.Property(u => u.Password).IsRequired().HasMaxLength(200);
+            });
 
             // Employee configuration
             modelBuilder.Entity<Employee>(entity =>

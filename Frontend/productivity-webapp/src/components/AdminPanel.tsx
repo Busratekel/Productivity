@@ -1005,7 +1005,10 @@ const AdminPanel: React.FC = () => {
   // Yönetim alt menü görünürlüğü
   const [showManagementSubMenu, setShowManagementSubMenu] = useState(false);
   // Yönetim alt sekmesi
-  const [managementSubTab, setManagementSubTab] = useState<'machine' | 'group' | 'employee'>('machine');
+  const [managementSubTab, setManagementSubTab] = useState<'machine' | 'group' | 'employee' | 'admin'>('machine');
+  const [adminUsers, setAdminUsers] = useState<{ id: number; username: string; isActive: boolean }[]>([]);
+  const [showAdminUserModal, setShowAdminUserModal] = useState(false);
+  const [editingAdminUser, setEditingAdminUser] = useState<{ id?: number; username: string; password: string; isActive: boolean } | null>(null);
   
   // Planlama alt menü görünürlüğü
   const [showPlanningSubMenu, setShowPlanningSubMenu] = useState(false);
@@ -1784,13 +1787,89 @@ const AdminPanel: React.FC = () => {
     }
   };
 
+  const loadAdminUsers = async () => {
+    try {
+      const res = await fetch(apiUrl('/api/adminusers'));
+      if (!res.ok) throw new Error('Yönetici hesapları yüklenemedi.');
+      const data = await res.json();
+      setAdminUsers(Array.isArray(data) ? data : []);
+    } catch (err) {
+      console.error(err);
+      setError('Yönetici hesapları yüklenemedi.');
+    }
+  };
+
+  const saveAdminUser = async () => {
+    if (!editingAdminUser?.username.trim()) {
+      setError('Kullanıcı adı zorunludur.');
+      return;
+    }
+    if (!editingAdminUser.id && !editingAdminUser.password.trim()) {
+      setError('Yeni kullanıcı için şifre zorunludur.');
+      return;
+    }
+
+    try {
+      if (editingAdminUser.id) {
+        const body: Record<string, unknown> = {
+          username: editingAdminUser.username.trim(),
+          isActive: editingAdminUser.isActive,
+        };
+        if (editingAdminUser.password.trim()) {
+          body.password = editingAdminUser.password;
+        }
+        const res = await fetch(apiUrl(`/api/adminusers/${editingAdminUser.id}`), {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        if (!res.ok) throw new Error('Güncelleme başarısız.');
+      } else {
+        const res = await fetch(apiUrl('/api/adminusers'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            username: editingAdminUser.username.trim(),
+            password: editingAdminUser.password,
+            isActive: editingAdminUser.isActive,
+          }),
+        });
+        if (!res.ok) {
+          const msg = await res.text();
+          throw new Error(msg || 'Kayıt başarısız.');
+        }
+      }
+
+      setShowAdminUserModal(false);
+      setEditingAdminUser(null);
+      await loadAdminUsers();
+      setSuccess('Yönetici hesabı kaydedildi.');
+    } catch (err: any) {
+      setError(err?.message || 'Yönetici hesabı kaydedilemedi.');
+    }
+  };
+
+  const deactivateAdminUser = async (id: number) => {
+    if (!window.confirm('Bu yönetici hesabını pasifleştirmek istiyor musunuz?')) return;
+    try {
+      const res = await fetch(apiUrl(`/api/adminusers/${id}`), { method: 'DELETE' });
+      if (!res.ok) throw new Error('Pasifleştirme başarısız.');
+      await loadAdminUsers();
+      setSuccess('Yönetici hesabı pasifleştirildi.');
+    } catch (err) {
+      setError('Yönetici hesabı pasifleştirilemedi.');
+    }
+  };
+
   // Yönetim sekmesi görünür olduğunda vardiyaları ve molaları yükle
   useEffect(() => {
     if (activeTab === 'management' && managementSubTab === 'employee') {
       loadShifts().then(() => {
-        // Vardiyalar yüklendikten sonra molaları yükle
         loadAllShiftBreaks();
       });
+    }
+    if (activeTab === 'management' && managementSubTab === 'admin') {
+      loadAdminUsers();
     }
   }, [activeTab, managementSubTab]);
 
@@ -3811,6 +3890,67 @@ const AdminPanel: React.FC = () => {
       )}
       {managementSubTab === 'group' && (
         <MachineGroupAdminPanel />
+      )}
+      {managementSubTab === 'admin' && (
+        <div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+            <div>
+              <h3 style={{ margin: 0 }}>🔐 Yönetici Hesapları</h3>
+              <p style={{ margin: '0.35rem 0 0', color: '#64748b', fontSize: '0.9rem' }}>
+                Admin giriş kullanıcı adı ve şifreleri buradan yönetilir.
+              </p>
+            </div>
+            <button
+              className="btn btn-sm btn-primary"
+              onClick={() => {
+                setEditingAdminUser({ username: '', password: '', isActive: true });
+                setShowAdminUserModal(true);
+              }}
+            >
+              + Yönetici Ekle
+            </button>
+          </div>
+          <div className="table-container">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Kullanıcı Adı</th>
+                  <th>Durum</th>
+                  <th>İşlemler</th>
+                </tr>
+              </thead>
+              <tbody>
+                {adminUsers.length === 0 && (
+                  <tr>
+                    <td colSpan={3} style={{ textAlign: 'center', color: '#94a3b8' }}>Kayıtlı yönetici yok</td>
+                  </tr>
+                )}
+                {adminUsers.map((user) => (
+                  <tr key={user.id}>
+                    <td><strong>{user.username}</strong></td>
+                    <td>{user.isActive ? 'Aktif' : 'Pasif'}</td>
+                    <td style={{ display: 'flex', gap: '0.5rem' }}>
+                      <button
+                        className="btn btn-sm btn-secondary"
+                        onClick={() => {
+                          setEditingAdminUser({ id: user.id, username: user.username, password: '', isActive: user.isActive });
+                          setShowAdminUserModal(true);
+                        }}
+                      >
+                        Düzenle / Şifre
+                      </button>
+                      {user.isActive && (
+                        <button className="btn btn-sm btn-danger" onClick={() => deactivateAdminUser(user.id)}>
+                          Pasifleştir
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
       )}
       {managementSubTab === 'employee' && (
         <div>
@@ -6158,6 +6298,48 @@ const AdminPanel: React.FC = () => {
         </div>
       )}
       <MachineStartWarnings showCloseButton />
+      {showAdminUserModal && editingAdminUser && (
+        <div className="modal-overlay" onClick={() => { setShowAdminUserModal(false); setEditingAdminUser(null); }}>
+          <div className="modal-content" style={{ maxWidth: '460px' }} onClick={(e) => e.stopPropagation()}>
+            <h3>{editingAdminUser.id ? 'Yönetici Düzenle' : 'Yeni Yönetici'}</h3>
+            <div style={{ marginTop: '1rem', display: 'grid', gap: '0.85rem' }}>
+              <div>
+                <label style={{ display: 'block', marginBottom: '0.35rem', fontWeight: 600 }}>Kullanıcı Adı</label>
+                <input
+                  className="production-textbox"
+                  value={editingAdminUser.username}
+                  onChange={(e) => setEditingAdminUser({ ...editingAdminUser, username: e.target.value })}
+                  style={{ width: '100%' }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', marginBottom: '0.35rem', fontWeight: 600 }}>
+                  {editingAdminUser.id ? 'Yeni Şifre (boş bırakılırsa değişmez)' : 'Şifre'}
+                </label>
+                <input
+                  type="password"
+                  className="production-textbox"
+                  value={editingAdminUser.password}
+                  onChange={(e) => setEditingAdminUser({ ...editingAdminUser, password: e.target.value })}
+                  style={{ width: '100%' }}
+                />
+              </div>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <input
+                  type="checkbox"
+                  checked={editingAdminUser.isActive}
+                  onChange={(e) => setEditingAdminUser({ ...editingAdminUser, isActive: e.target.checked })}
+                />
+                Aktif
+              </label>
+            </div>
+            <div style={{ display: 'flex', gap: '0.75rem', marginTop: '1.25rem' }}>
+              <button className="btn btn-primary" style={{ flex: 1 }} onClick={saveAdminUser}>Kaydet</button>
+              <button className="btn btn-secondary" style={{ flex: 1 }} onClick={() => { setShowAdminUserModal(false); setEditingAdminUser(null); }}>İptal</button>
+            </div>
+          </div>
+        </div>
+      )}
       {/* Vardiya Ekle/Düzenle Modal */}
       {showShiftBreaksModal && (
         <div className="modal-overlay" onClick={() => { setShowShiftBreaksModal(false); setEditingShift(null); }}>
@@ -6364,6 +6546,15 @@ const AdminPanel: React.FC = () => {
                   }}
                 >
                   👤 Çalışan Yönetimi
+                </button>
+                <button
+                  className={`submenu-nav-item ${managementSubTab === 'admin' ? 'active' : ''}`}
+                  onClick={() => {
+                    setActiveTab('management');
+                    setManagementSubTab('admin');
+                  }}
+                >
+                  🔐 Yönetici Hesapları
                 </button>
               </div>
             )}
