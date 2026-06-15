@@ -127,7 +127,17 @@ namespace ProductivityAPI.Controllers
 
             if (items.Count == 0)
             {
-                return BadRequest("En az bir vardiya tanımlanmalıdır.");
+                var activeAssignments = await _context.MachineShiftAssignments
+                    .Where(msa => msa.MachineId == machineId && msa.IsActive)
+                    .ToListAsync();
+
+                foreach (var assignment in activeAssignments)
+                {
+                    assignment.IsActive = false;
+                }
+
+                await _context.SaveChangesAsync();
+                return await GetMachineAssignments(machineId);
             }
 
             if (request.StartDate.Date > request.EndDate.Date)

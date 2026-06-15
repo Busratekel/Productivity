@@ -8,17 +8,16 @@ namespace ProductivityAPI.Models
     /// </summary>
     public enum MachineEventType
     {
-        // TopluMola = 1,   // KALDIRILDI: Toplu mola artık kullanılmıyor
-        Arıza = 2,          // Makine arızası
-        İplikDeğişimi = 3,  // İplik değişimi
-        UretimPlaniDegisikligi = 4, // Verimliliği etkilemez
-        OperatorMolasi = 5,         // Verimliliği etkilemez
+        Arıza = 2,  
+        İplikDeğişimi = 3,  
+        UretimPlaniDegisikligi = 4, 
+        OperatorMolasi = 5,         
         Tanımsız = 6,        // <1dk duruşlar (sebep seçilmeden başlatılan)
 
         // NSC grubuna özel sebepler
-        UrunDegisimi = 7,   // Ürün değişimi (NSC)
-        Tikanma = 8,        // Tıkanma (NSC)
-        ElyafSarma = 9      // Elyaf sarma (NSC)
+        UrunDegisimi = 7,   
+        Tikanma = 8,       
+        ElyafSarma = 9 
     }
 
     public class MachineEvent

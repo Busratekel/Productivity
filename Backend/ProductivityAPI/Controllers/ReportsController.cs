@@ -157,6 +157,7 @@ namespace ProductivityAPI.Controllers
             public double EffectiveHours { get; set; }
             public double EfficiencyPercent { get; set; }
             public List<BreakdownDetailDto> BreakdownDetails { get; set; } = new();
+            public List<BreakdownDetailDto> NetBreakdownDetails { get; set; } = new();
         }
 
         // "Mola dahil değil" molaları: planlı çalışılmayan süre, yalnızca paydaydan düşülür.
@@ -178,6 +179,96 @@ namespace ProductivityAPI.Controllers
                     }
 
                     totalHours += CalculateOverlapHours(breakStart, breakEnd, window.Start, window.End);
+                }
+            }
+
+            return Math.Max(0, totalHours);
+        }
+
+        private static double CalculateUnionHoursForIntervals(List<(DateTime Start, DateTime End)> intervals)
+        {
+            if (intervals.Count == 0)
+            {
+                return 0;
+            }
+
+            intervals.Sort((a, b) => a.Start.CompareTo(b.Start));
+            var merged = new List<(DateTime Start, DateTime End)> { intervals[0] };
+            for (var i = 1; i < intervals.Count; i++)
+            {
+                var last = merged[^1];
+                if (intervals[i].Start <= last.End)
+                {
+                    merged[^1] = (last.Start, intervals[i].End > last.End ? intervals[i].End : last.End);
+                }
+                else
+                {
+                    merged.Add(intervals[i]);
+                }
+            }
+
+            return merged.Sum(iv => (iv.End - iv.Start).TotalHours);
+        }
+
+        // Planlı mola = mola penceresinde ne çalışma ne duruş kaydı olan kalan süre (çift sayım yok).
+        private static double CalculateRemainingPlanliMolaHoursForWindows(
+            List<MachineShiftWindow> windows,
+            List<MachineSession> mSessions,
+            List<MachineEvent> mEvents,
+            DateTime reportNow)
+        {
+            double totalHours = 0;
+            foreach (var window in windows)
+            {
+                foreach (var shiftBreak in window.Breaks.Where(sb => sb.IsActive))
+                {
+                    var breakStart = window.Start.Date.Add(shiftBreak.StartTime.ToTimeSpan());
+                    var breakEnd = window.Start.Date.Add(shiftBreak.EndTime.ToTimeSpan());
+                    if (breakEnd <= breakStart)
+                    {
+                        breakEnd = breakEnd.AddDays(1);
+                    }
+
+                    var segmentStart = breakStart > window.Start ? breakStart : window.Start;
+                    var segmentEnd = breakEnd < window.End ? breakEnd : window.End;
+                    if (segmentEnd <= segmentStart)
+                    {
+                        continue;
+                    }
+
+                    var segmentEndLive = segmentEnd > reportNow ? reportNow : segmentEnd;
+                    if (segmentEndLive <= segmentStart)
+                    {
+                        continue;
+                    }
+
+                    var breakHours = (segmentEndLive - segmentStart).TotalHours;
+                    var intervals = new List<(DateTime Start, DateTime End)>();
+
+                    foreach (var session in mSessions)
+                    {
+                        var sessionEnd = session.EndTime ?? reportNow;
+                        var start = session.StartTime > segmentStart ? session.StartTime : segmentStart;
+                        var end = sessionEnd < segmentEndLive ? sessionEnd : segmentEndLive;
+                        if (end > start)
+                        {
+                            intervals.Add((start, end));
+                        }
+                    }
+
+                    foreach (var ev in mEvents)
+                    {
+                        var evEnd = ev.EndTime ?? reportNow;
+                        var start = ev.StartTime > segmentStart ? ev.StartTime : segmentStart;
+                        var end = evEnd < segmentEndLive ? evEnd : segmentEndLive;
+                        if (end > start)
+                        {
+                            intervals.Add((start, end));
+                        }
+                    }
+
+                    var accountedHours = CalculateUnionHoursForIntervals(intervals);
+                    totalHours += Math.Max(0, breakHours - accountedHours);
                 }
             }
 
@@ -209,30 +300,25 @@ namespace ProductivityAPI.Controllers
                     continue;
                 }
 
-                var relatedEvent = mEvents.FirstOrDefault(e => e.StartTime <= session.EndTime && e.EndTime >= session.StartTime);
-                if (relatedEvent != null &&
-                    (relatedEvent.EventType == MachineEventType.UretimPlaniDegisikligi || relatedEvent.EventType == MachineEventType.OperatorMolasi))
-                {
-                    continue;
-                }
-
                 var sStart = session.StartTime;
                 var sEnd = session.EndTime ?? reportNow;
                 metrics.OperatingHours += windows.Sum(window => CalculateOverlapHours(sStart, sEnd, window.Start, window.End));
             }
 
             var breakdownDetailsList = new List<BreakdownDetailDto>();
+            var netBreakdownDetailsList = new List<BreakdownDetailDto>();
             foreach (var ev in mEvents)
             {
                 var evStart = ev.StartTime;
                 var evEnd = ev.EndTime ?? reportNow;
-                var duration = CalculateEventHoursForShiftWindows(evStart, evEnd, rangeStart, rangeEnd, windows);
-                if (duration <= 0)
+                var grossDuration = CalculateEventHoursForShiftWindows(evStart, evEnd, rangeStart, rangeEnd, windows, machineId, machineBreakPolicies, subtractPlannedBreaks: false);
+                if (grossDuration <= 0)
                 {
                     continue;
                 }
 
-                metrics.BreakdownHours += duration;
+                var netDuration = CalculateEventHoursForShiftWindows(evStart, evEnd, rangeStart, rangeEnd, windows, machineId, machineBreakPolicies, subtractPlannedBreaks: true);
+                metrics.BreakdownHours += netDuration;
                 string reason = ev.EventType switch
                 {
                     MachineEventType.Arıza => "Makine Arızası",
@@ -245,10 +331,15 @@ namespace ProductivityAPI.Controllers
                     MachineEventType.ElyafSarma => "Elyaf Sarma",
                     _ => "Bilinmeyen"
                 };
-                breakdownDetailsList.Add(new BreakdownDetailDto { Reason = reason, DurationHours = duration });
+                breakdownDetailsList.Add(new BreakdownDetailDto { Reason = reason, DurationHours = grossDuration });
+                if (netDuration > 0.0001)
+                {
+                    netBreakdownDetailsList.Add(new BreakdownDetailDto { Reason = reason, DurationHours = netDuration });
+                }
             }
 
             metrics.PlannedNonWorkingBreakHours = CalculatePlannedNonWorkingBreakHoursForWindows(machineId, windows, machineBreakPolicies);
+            var plannedBreakHours = CalculateRemainingPlanliMolaHoursForWindows(windows, mSessions, mEvents, reportNow);
 
             if (metrics.ShiftHours > 0)
             {
@@ -258,6 +349,7 @@ namespace ProductivityAPI.Controllers
 
             metrics.MakineBaslatilmadiHours = CalculateMakineBaslatilmadiHoursForWindows(
                 mSessions,
+                mEvents,
                 windows,
                 reportNow,
                 metrics.OperatingHours,
@@ -284,7 +376,10 @@ namespace ProductivityAPI.Controllers
                 .Select(g => new BreakdownDetailDto { Reason = g.Key, DurationHours = g.Sum(x => x.DurationHours) })
                 .ToList();
 
-            CapBreakdownDetailsToHours(metrics.BreakdownDetails, metrics.BreakdownHours);
+            metrics.NetBreakdownDetails = netBreakdownDetailsList
+                .GroupBy(bd => bd.Reason)
+                .Select(g => new BreakdownDetailDto { Reason = g.Key, DurationHours = g.Sum(x => x.DurationHours) })
+                .ToList();
 
             if (metrics.MakineBaslatilmadiHours > 0.0001)
             {
@@ -292,6 +387,25 @@ namespace ProductivityAPI.Controllers
                 {
                     Reason = "Makine Başlatılmadı",
                     DurationHours = metrics.MakineBaslatilmadiHours
+                });
+                metrics.NetBreakdownDetails.Add(new BreakdownDetailDto
+                {
+                    Reason = "Makine Başlatılmadı",
+                    DurationHours = metrics.MakineBaslatilmadiHours
+                });
+            }
+
+            if (plannedBreakHours > 0.0001)
+            {
+                if (metrics.ShiftHours > 0)
+                {
+                    plannedBreakHours = Math.Min(plannedBreakHours, metrics.ShiftHours);
+                }
+
+                metrics.BreakdownDetails.Add(new BreakdownDetailDto
+                {
+                    Reason = "Planlı Mola",
+                    DurationHours = plannedBreakHours
                 });
             }
 
@@ -450,7 +564,8 @@ namespace ProductivityAPI.Controllers
                     AvailableHours = Math.Round(windowMetrics.AvailableHours, 2),
                     EffectiveHours = Math.Round(windowMetrics.EffectiveHours, 2),
                     EfficiencyPercent = windowMetrics.EfficiencyPercent,
-                    BreakdownDetails = windowMetrics.BreakdownDetails
+                    BreakdownDetails = windowMetrics.BreakdownDetails,
+                    NetBreakdownDetails = windowMetrics.NetBreakdownDetails
                 });
             }
 
@@ -478,6 +593,61 @@ namespace ProductivityAPI.Controllers
                 .ToList();
         }
 
+        // Grafik vardiya filtresi: rapor penceresi + henüz başlamamış aktif atamalar + varsayılan vardiya
+        private static List<MachineShiftSummaryDto> MergeConfiguredShiftSummaries(
+            List<MachineShiftSummaryDto> fromBreakdown,
+            int machineId,
+            IReadOnlyList<MachineShiftAssignment> machineShiftAssignments,
+            Shift? defaultShift,
+            DateTime rangeStart,
+            DateTime rangeEnd)
+        {
+            var map = fromBreakdown.ToDictionary(s => s.ShiftId, s => s);
+
+            foreach (var msa in machineShiftAssignments
+                         .Where(a => a.MachineId == machineId && a.IsActive && a.Shift != null))
+            {
+                if (msa.EndDate.Date < rangeStart.Date)
+                    continue;
+
+                var shift = msa.Shift!;
+                if (map.ContainsKey(shift.Id))
+                    continue;
+
+                map[shift.Id] = new MachineShiftSummaryDto
+                {
+                    ShiftId = shift.Id,
+                    ShiftName = shift.Name,
+                    WindowCount = 0,
+                    AvgEfficiencyPercent = 0,
+                    TotalShiftHours = 0,
+                    TotalOperatingHours = 0,
+                    TotalBreakdownHours = 0,
+                    TotalMakineBaslatilmadiHours = 0
+                };
+            }
+
+            var hasAnyActiveAssignment = machineShiftAssignments.Any(a =>
+                a.MachineId == machineId && a.IsActive && a.EndDate.Date >= rangeStart.Date);
+
+            if (!hasAnyActiveAssignment && defaultShift != null && defaultShift.IsActive && !map.ContainsKey(defaultShift.Id))
+            {
+                map[defaultShift.Id] = new MachineShiftSummaryDto
+                {
+                    ShiftId = defaultShift.Id,
+                    ShiftName = defaultShift.Name,
+                    WindowCount = 0,
+                    AvgEfficiencyPercent = 0,
+                    TotalShiftHours = 0,
+                    TotalOperatingHours = 0,
+                    TotalBreakdownHours = 0,
+                    TotalMakineBaslatilmadiHours = 0
+                };
+            }
+
+            return map.Values.OrderBy(s => s.ShiftName).ToList();
+        }
+
         private List<Shift> ResolveMachineShiftsForDate(
             int machineId,
             DateTime day,
@@ -496,6 +666,15 @@ namespace ProductivityAPI.Controllers
             if (shifts.Count > 0)
             {
                 return ShiftHelper.OrderShiftsByStart(shifts);
+            }
+
+            // Makineye aktif atama varsa varsayılan vardiya kullanılmaz (atama başlamadan önce de).
+            var hasAnyActiveAssignment = machineShiftAssignments.Any(msa =>
+                msa.MachineId == machineId && msa.IsActive && msa.EndDate.Date >= day.Date);
+
+            if (hasAnyActiveAssignment)
+            {
+                return new List<Shift>();
             }
 
             if (fallbackShift != null
@@ -632,10 +811,204 @@ namespace ProductivityAPI.Controllers
             return overlapEnd > overlapStart ? (overlapEnd - overlapStart).TotalHours : 0;
         }
 
-        // Makine başlatılmadı: yalnızca Status=MakineBaşlatılmadı olan MachineSession kayıtları (PLC statü 0).
-        // Vardiya başı–ilk çalışma arası veya kayıtsız boşluk otomatik bu sebebe yazılmaz.
+        // Makine başlatılmadı: statü 0 MachineSession kayıtları + vardiya penceresinde hiç kaydı olmayan boşluklar.
+        private static List<(DateTime Start, DateTime End)> GetActiveBreakSegmentsInWindow(
+            MachineShiftWindow window,
+            DateTime reportNow)
+        {
+            var segments = new List<(DateTime Start, DateTime End)>();
+            foreach (var shiftBreak in window.Breaks.Where(sb => sb.IsActive))
+            {
+                var breakStart = window.Start.Date.Add(shiftBreak.StartTime.ToTimeSpan());
+                var breakEnd = window.Start.Date.Add(shiftBreak.EndTime.ToTimeSpan());
+                if (breakEnd <= breakStart)
+                {
+                    breakEnd = breakEnd.AddDays(1);
+                }
+
+                var segStart = breakStart > window.Start ? breakStart : window.Start;
+                var segEnd = breakEnd < window.End ? breakEnd : window.End;
+                if (segEnd > reportNow)
+                {
+                    segEnd = reportNow;
+                }
+
+                if (segEnd > segStart)
+                {
+                    segments.Add((segStart, segEnd));
+                }
+            }
+
+            return segments;
+        }
+
+        private static List<(DateTime Start, DateTime End)> GetWorkSegmentsOutsideBreaks(
+            DateTime windowStart,
+            DateTime windowEnd,
+            List<(DateTime Start, DateTime End)> breakSegments)
+        {
+            if (windowEnd <= windowStart)
+            {
+                return new List<(DateTime Start, DateTime End)>();
+            }
+
+            if (breakSegments.Count == 0)
+            {
+                return new List<(DateTime Start, DateTime End)> { (windowStart, windowEnd) };
+            }
+
+            breakSegments.Sort((a, b) => a.Start.CompareTo(b.Start));
+            var mergedBreaks = new List<(DateTime Start, DateTime End)> { breakSegments[0] };
+            for (var i = 1; i < breakSegments.Count; i++)
+            {
+                var last = mergedBreaks[^1];
+                if (breakSegments[i].Start <= last.End)
+                {
+                    mergedBreaks[^1] = (last.Start, breakSegments[i].End > last.End ? breakSegments[i].End : last.End);
+                }
+                else
+                {
+                    mergedBreaks.Add(breakSegments[i]);
+                }
+            }
+
+            var workSegments = new List<(DateTime Start, DateTime End)>();
+            var cursor = windowStart;
+            foreach (var (breakStart, breakEnd) in mergedBreaks)
+            {
+                if (breakStart > cursor)
+                {
+                    workSegments.Add((cursor, breakStart));
+                }
+
+                if (breakEnd > cursor)
+                {
+                    cursor = breakEnd;
+                }
+            }
+
+            if (cursor < windowEnd)
+            {
+                workSegments.Add((cursor, windowEnd));
+            }
+
+            return workSegments;
+        }
+
+        private static double CalculateUncoveredGapHoursInRange(
+            DateTime rangeStart,
+            DateTime rangeEnd,
+            List<MachineSession> mSessions,
+            List<MachineEvent> mEvents,
+            DateTime reportNow)
+        {
+            if (rangeEnd <= rangeStart)
+            {
+                return 0;
+            }
+
+            var intervals = new List<(DateTime Start, DateTime End)>();
+
+            foreach (var session in mSessions)
+            {
+                var sessionEnd = session.EndTime ?? reportNow;
+                var start = session.StartTime > rangeStart ? session.StartTime : rangeStart;
+                var end = sessionEnd < rangeEnd ? sessionEnd : rangeEnd;
+                if (end > start)
+                {
+                    intervals.Add((start, end));
+                }
+            }
+
+            foreach (var ev in mEvents)
+            {
+                var evEnd = ev.EndTime ?? reportNow;
+                var start = ev.StartTime > rangeStart ? ev.StartTime : rangeStart;
+                var end = evEnd < rangeEnd ? evEnd : rangeEnd;
+                if (end > start)
+                {
+                    intervals.Add((start, end));
+                }
+            }
+
+            if (intervals.Count == 0)
+            {
+                return (rangeEnd - rangeStart).TotalHours;
+            }
+
+            intervals.Sort((a, b) => a.Start.CompareTo(b.Start));
+            var merged = new List<(DateTime Start, DateTime End)> { intervals[0] };
+            for (var i = 1; i < intervals.Count; i++)
+            {
+                var last = merged[^1];
+                if (intervals[i].Start <= last.End)
+                {
+                    merged[^1] = (last.Start, intervals[i].End > last.End ? intervals[i].End : last.End);
+                }
+                else
+                {
+                    merged.Add(intervals[i]);
+                }
+            }
+
+            double gapHours = 0;
+            var cursor = rangeStart;
+            foreach (var (start, end) in merged)
+            {
+                if (start > cursor)
+                {
+                    gapHours += (start - cursor).TotalHours;
+                }
+
+                if (end > cursor)
+                {
+                    cursor = end;
+                }
+            }
+
+            if (cursor < rangeEnd)
+            {
+                gapHours += (rangeEnd - cursor).TotalHours;
+            }
+
+            return Math.Max(0, gapHours);
+        }
+
+        private static double CalculateShiftUncoveredGapHoursOutsideBreaks(
+            List<MachineSession> mSessions,
+            List<MachineEvent> mEvents,
+            List<MachineShiftWindow> windows,
+            DateTime reportNow)
+        {
+            double totalGapHours = 0;
+
+            foreach (var window in windows)
+            {
+                var windowEnd = window.End > reportNow ? reportNow : window.End;
+                if (windowEnd <= window.Start)
+                {
+                    continue;
+                }
+
+                var breakSegments = GetActiveBreakSegmentsInWindow(window, reportNow);
+                var workSegments = GetWorkSegmentsOutsideBreaks(window.Start, windowEnd, breakSegments);
+                foreach (var (workStart, workEnd) in workSegments)
+                {
+                    totalGapHours += CalculateUncoveredGapHoursInRange(
+                        workStart,
+                        workEnd,
+                        mSessions,
+                        mEvents,
+                        reportNow);
+                }
+            }
+
+            return Math.Max(0, totalGapHours);
+        }
+
         private static double CalculateMakineBaslatilmadiHoursForWindows(
             List<MachineSession> mSessions,
+            List<MachineEvent> mEvents,
             List<MachineShiftWindow> windows,
             DateTime reportNow,
             double operatingHours,
@@ -646,7 +1019,7 @@ namespace ProductivityAPI.Controllers
                 return 0;
             }
 
-            double total = 0;
+            double explicitStatus0 = 0;
             foreach (var window in windows)
             {
                 var windowStart = window.Start;
@@ -656,47 +1029,107 @@ namespace ProductivityAPI.Controllers
                     continue;
                 }
 
-                total += mSessions
+                explicitStatus0 += mSessions
                     .Where(s => s.Status == MachineSessionStatus.MakineBaşlatılmadı)
                     .Sum(s =>
                     {
                         var sessionEnd = s.EndTime ?? reportNow;
-                        return CalculateOverlapHours(s.StartTime, sessionEnd, windowStart, windowEnd);
+                        var sessionHours = CalculateOverlapHours(s.StartTime, sessionEnd, windowStart, windowEnd);
+                        var breakSegments = GetActiveBreakSegmentsInWindow(window, reportNow);
+                        var breakOverlap = breakSegments.Sum(seg =>
+                            CalculateOverlapHours(s.StartTime, sessionEnd, seg.Start, seg.End));
+                        return Math.Max(0, sessionHours - breakOverlap);
                     });
             }
 
+            var uncoveredGapHours = CalculateShiftUncoveredGapHoursOutsideBreaks(mSessions, mEvents, windows, reportNow);
             var shiftHours = windows.Sum(w => Math.Max(0, (w.End - w.Start).TotalHours));
             var maxAllowed = Math.Max(0, shiftHours - operatingHours - breakdownHours);
-            return Math.Min(total, maxAllowed);
+            return Math.Min(explicitStatus0 + uncoveredGapHours, maxAllowed);
         }
 
-        private static void CapBreakdownDetailsToHours(List<BreakdownDetailDto> details, double capHours, params string[] excludeReasons)
+        private static double CalculateShiftUncoveredGapHours(
+            List<MachineSession> mSessions,
+            List<MachineEvent> mEvents,
+            List<MachineShiftWindow> windows,
+            DateTime reportNow)
         {
-            if (details == null || details.Count == 0 || capHours <= 0)
-            {
-                return;
-            }
+            double totalGapHours = 0;
 
-            var excluded = new HashSet<string>(excludeReasons ?? Array.Empty<string>());
-            var total = details
-                .Where(d => !excluded.Contains(d.Reason))
-                .Sum(x => x.DurationHours);
-
-            if (total <= capHours || total <= 0)
+            foreach (var window in windows)
             {
-                return;
-            }
-
-            var scale = capHours / total;
-            foreach (var item in details)
-            {
-                if (excluded.Contains(item.Reason))
+                var windowEnd = window.End > reportNow ? reportNow : window.End;
+                if (windowEnd <= window.Start)
                 {
                     continue;
                 }
 
-                item.DurationHours = Math.Round(item.DurationHours * scale, 4);
+                var intervals = new List<(DateTime Start, DateTime End)>();
+
+                foreach (var session in mSessions)
+                {
+                    var sessionEnd = session.EndTime ?? reportNow;
+                    var start = session.StartTime > window.Start ? session.StartTime : window.Start;
+                    var end = sessionEnd < windowEnd ? sessionEnd : windowEnd;
+                    if (end > start)
+                    {
+                        intervals.Add((start, end));
+                    }
+                }
+
+                foreach (var ev in mEvents)
+                {
+                    var evEnd = ev.EndTime ?? reportNow;
+                    var start = ev.StartTime > window.Start ? ev.StartTime : window.Start;
+                    var end = evEnd < windowEnd ? evEnd : windowEnd;
+                    if (end > start)
+                    {
+                        intervals.Add((start, end));
+                    }
+                }
+
+                if (intervals.Count == 0)
+                {
+                    totalGapHours += (windowEnd - window.Start).TotalHours;
+                    continue;
+                }
+
+                intervals.Sort((a, b) => a.Start.CompareTo(b.Start));
+                var merged = new List<(DateTime Start, DateTime End)> { intervals[0] };
+                for (var i = 1; i < intervals.Count; i++)
+                {
+                    var last = merged[^1];
+                    if (intervals[i].Start <= last.End)
+                    {
+                        merged[^1] = (last.Start, intervals[i].End > last.End ? intervals[i].End : last.End);
+                    }
+                    else
+                    {
+                        merged.Add(intervals[i]);
+                    }
+                }
+
+                var cursor = window.Start;
+                foreach (var (start, end) in merged)
+                {
+                    if (start > cursor)
+                    {
+                        totalGapHours += (start - cursor).TotalHours;
+                    }
+
+                    if (end > cursor)
+                    {
+                        cursor = end;
+                    }
+                }
+
+                if (cursor < windowEnd)
+                {
+                    totalGapHours += (windowEnd - cursor).TotalHours;
+                }
             }
+
+            return Math.Max(0, totalGapHours);
         }
 
         private double CalculateEventHoursForShiftWindows(
@@ -704,7 +1137,10 @@ namespace ProductivityAPI.Controllers
             DateTime eventEnd,
             DateTime reportStart,
             DateTime reportEnd,
-            List<MachineShiftWindow> shiftWindows)
+            List<MachineShiftWindow> shiftWindows,
+            int machineId,
+            List<MachineBreakPolicy> machineBreakPolicies,
+            bool subtractPlannedBreaks = true)
         {
             if (shiftWindows.Count == 0)
             {
@@ -726,25 +1162,30 @@ namespace ProductivityAPI.Controllers
                     continue;
                 }
 
-                var netDayHours = (overlapEnd - overlapStart).TotalHours;
-                foreach (var shiftBreak in window.Breaks.Where(sb => sb.IsActive))
+                var segmentHours = (overlapEnd - overlapStart).TotalHours;
+                if (subtractPlannedBreaks)
                 {
-                    var breakStart = overlapStart.Date.Add(shiftBreak.StartTime.ToTimeSpan());
-                    var breakEnd = overlapStart.Date.Add(shiftBreak.EndTime.ToTimeSpan());
-                    if (breakEnd <= breakStart)
+                    foreach (var shiftBreak in window.Breaks.Where(sb =>
+                        sb.IsActive &&
+                        IsPlannedNonWorkingBreak(machineId, sb.Id, machineBreakPolicies)))
                     {
-                        breakEnd = breakEnd.AddDays(1);
-                    }
+                        var breakStart = overlapStart.Date.Add(shiftBreak.StartTime.ToTimeSpan());
+                        var breakEnd = overlapStart.Date.Add(shiftBreak.EndTime.ToTimeSpan());
+                        if (breakEnd <= breakStart)
+                        {
+                            breakEnd = breakEnd.AddDays(1);
+                        }
 
-                    var breakOverlapStart = overlapStart > breakStart ? overlapStart : breakStart;
-                    var breakOverlapEnd = overlapEnd < breakEnd ? overlapEnd : breakEnd;
-                    if (breakOverlapEnd > breakOverlapStart)
-                    {
-                        netDayHours -= (breakOverlapEnd - breakOverlapStart).TotalHours;
+                        var breakOverlapStart = overlapStart > breakStart ? overlapStart : breakStart;
+                        var breakOverlapEnd = overlapEnd < breakEnd ? overlapEnd : breakEnd;
+                        if (breakOverlapEnd > breakOverlapStart)
+                        {
+                            segmentHours -= (breakOverlapEnd - breakOverlapStart).TotalHours;
+                        }
                     }
                 }
 
-                totalHours += Math.Max(0, netDayHours);
+                totalHours += Math.Max(0, segmentHours);
             }
 
             return Math.Max(0, totalHours);
@@ -1078,9 +1519,7 @@ namespace ProductivityAPI.Controllers
                     .Where(s => s.IsActive)
                     .ToListAsync();
             }
-            var defaultShift = ShiftHelper.ResolveDefaultShift(shiftsInRange, start.Date)
-                ?? shiftsInRange.FirstOrDefault(s => s.IsActive)
-                ?? await _context.Shifts.AsNoTracking().Include(s => s.ShiftBreaks).FirstOrDefaultAsync(s => s.IsActive);
+            var defaultShift = ShiftHelper.ResolveDefaultShift(shiftsInRange, start.Date);
             var activeShift = defaultShift;
             TimeOnly? shiftStart = activeShift?.StartTime;
             TimeOnly? shiftEnd = activeShift?.EndTime;
@@ -1139,7 +1578,7 @@ namespace ProductivityAPI.Controllers
                 .AsNoTracking()
                 .Include(msa => msa.Shift)
                     .ThenInclude(s => s.ShiftBreaks)
-                .Where(msa => msa.IsActive && msa.StartDate <= end && msa.EndDate >= start)
+                .Where(msa => msa.IsActive && msa.EndDate >= start)
                 .ToListAsync();
 
             var machineBreakPolicies = await _context.MachineBreakPolicies
@@ -1188,13 +1627,14 @@ namespace ProductivityAPI.Controllers
             
             var activeEmployeeCountMap = activeWorkSessionsAll.ToDictionary(x => x.MachineId, x => x.EmployeeCount);
 
-            foreach (var m in machines)
+            foreach (var m in machines.Where(m => m.IsActive))
             {
                 // Bu makineye ait MachineSessions (çalışma kayıtları)
                 var mSessions = machineSessions.Where(s => s.MachineId == m.Id).OrderBy(s => s.StartTime).ToList();
                 // Bu makineye ait MachineEvents (duruş sebepleri)
                 var mEvents = machineEvents.Where(e => e.MachineId == m.Id).OrderBy(e => e.StartTime).ToList();
                 var breakdownDetailsList = new List<BreakdownDetailDto>();
+                var netBreakdownDetailsList = new List<BreakdownDetailDto>();
 
                 // Canlı raporda yalnızca o anki vardiya penceresi; tam gün raporunda tüm vardiyalar
                 var reportWindows = BuildMachineShiftWindows(
@@ -1220,10 +1660,6 @@ namespace ProductivityAPI.Controllers
                 foreach (var session in mSessions)
                 {
                     if (session.Status != MachineSessionStatus.Aktif) continue;
-                    var relatedEvent = mEvents.FirstOrDefault(e => e.StartTime <= session.EndTime && e.EndTime >= session.StartTime);
-                    if (relatedEvent != null &&
-                        (relatedEvent.EventType == MachineEventType.UretimPlaniDegisikligi || relatedEvent.EventType == MachineEventType.OperatorMolasi))
-                        continue;
                     var sStart = session.StartTime;
                     var sEnd = session.EndTime ?? reportNow;
                     double duration = 0;
@@ -1247,46 +1683,66 @@ namespace ProductivityAPI.Controllers
                     }
                 }
 
-                // 2. BREAKDOWN HOURS: Sadece MachineEvents (vardiya pencereleri içinde)
+                // 2. BREAKDOWN HOURS: MachineEvents (vardiya içi, planlı mola hariç — verimlilik)
                 double breakdownHours = 0;
                 foreach (var ev in mEvents)
                 {
                     var evStart = ev.StartTime;
                     var evEnd = ev.EndTime ?? reportNow;
-                    var duration = CalculateEventHoursForShiftWindows(evStart, evEnd, start, end, reportWindows);
+                    var duration = CalculateEventHoursForShiftWindows(evStart, evEnd, start, end, reportWindows, m.Id, machineBreakPolicies, subtractPlannedBreaks: true);
                     if (duration > 0) breakdownHours += duration;
                 }
 
-                // 3. BREAKDOWN DETAILS: Event Type bazlı duruş süreleri
+                // 3. BREAKDOWN DETAILS: brüt (grafik) ve net (duruş kartı / verimlilik)
                 foreach (var ev in mEvents)
                 {
                     var evStart = ev.StartTime;
                     var evEnd = ev.EndTime ?? reportNow;
-                    var duration = CalculateEventHoursForShiftWindows(evStart, evEnd, start, end, reportWindows);
-                    if (duration > 0.0001)
+                    var grossDuration = CalculateEventHoursForShiftWindows(evStart, evEnd, start, end, reportWindows, m.Id, machineBreakPolicies, subtractPlannedBreaks: false);
+                    if (grossDuration <= 0.0001)
                     {
-                        string reason = ev.EventType switch
-                        {
-                            MachineEventType.Arıza => "Makine Arızası",
-                            MachineEventType.İplikDeğişimi => "İplik Değişimi",
-                            MachineEventType.OperatorMolasi => "Operatör Molası",
-                            MachineEventType.UretimPlaniDegisikligi => "Üretim Planı Değişikliği",
-                            MachineEventType.Tanımsız => "Tanımsız Duruş",
-                            MachineEventType.UrunDegisimi => "Ürün Değişimi",
-                            MachineEventType.Tikanma => "Tıkanma",
-                            MachineEventType.ElyafSarma => "Elyaf Sarma",
-                            _ => "Bilinmeyen"
-                        };
-                        breakdownDetailsList.Add(new BreakdownDetailDto
+                        continue;
+                    }
+
+                    var netDuration = CalculateEventHoursForShiftWindows(evStart, evEnd, start, end, reportWindows, m.Id, machineBreakPolicies, subtractPlannedBreaks: true);
+                    string reason = ev.EventType switch
+                    {
+                        MachineEventType.Arıza => "Makine Arızası",
+                        MachineEventType.İplikDeğişimi => "İplik Değişimi",
+                        MachineEventType.OperatorMolasi => "Operatör Molası",
+                        MachineEventType.UretimPlaniDegisikligi => "Üretim Planı Değişikliği",
+                        MachineEventType.Tanımsız => "Tanımsız Duruş",
+                        MachineEventType.UrunDegisimi => "Ürün Değişimi",
+                        MachineEventType.Tikanma => "Tıkanma",
+                        MachineEventType.ElyafSarma => "Elyaf Sarma",
+                        _ => "Bilinmeyen"
+                    };
+                    breakdownDetailsList.Add(new BreakdownDetailDto
+                    {
+                        Reason = reason,
+                        DurationHours = grossDuration
+                    });
+                    if (netDuration > 0.0001)
+                    {
+                        netBreakdownDetailsList.Add(new BreakdownDetailDto
                         {
                             Reason = reason,
-                            DurationHours = duration
+                            DurationHours = netDuration
                         });
                     }
                 }
                 
                 // Reason bazlı grupla
                 var breakdownDetails = breakdownDetailsList
+                    .GroupBy(bd => bd.Reason)
+                    .Select(g => new BreakdownDetailDto
+                    {
+                        Reason = g.Key,
+                        DurationHours = g.Sum(x => x.DurationHours)
+                    })
+                    .ToList();
+
+                var netBreakdownDetails = netBreakdownDetailsList
                     .GroupBy(bd => bd.Reason)
                     .Select(g => new BreakdownDetailDto
                     {
@@ -1332,6 +1788,7 @@ namespace ProductivityAPI.Controllers
 
                 var makineBaslatilmadiHours = CalculateMakineBaslatilmadiHoursForWindows(
                     mSessions,
+                    mEvents,
                     reportWindows,
                     reportNow,
                     operatingHours,
@@ -1341,6 +1798,11 @@ namespace ProductivityAPI.Controllers
                 if (makineBaslatilmadiHours > 0)
                 {
                     breakdownDetails.Add(new BreakdownDetailDto
+                    {
+                        Reason = "Makine Başlatılmadı",
+                        DurationHours = makineBaslatilmadiHours
+                    });
+                    netBreakdownDetails.Add(new BreakdownDetailDto
                     {
                         Reason = "Makine Başlatılmadı",
                         DurationHours = makineBaslatilmadiHours
@@ -1410,7 +1872,24 @@ namespace ProductivityAPI.Controllers
                     breakdownHours = Math.Min(breakdownHours, totalPeriodHours);
                 }
 
-                CapBreakdownDetailsToHours(breakdownDetails, breakdownHours, "Makine Başlatılmadı");
+                var planliMolaHours = CalculateRemainingPlanliMolaHoursForWindows(
+                    reportWindows,
+                    mSessions,
+                    mEvents,
+                    reportNow);
+                if (elapsedCapHours > 0)
+                {
+                    planliMolaHours = Math.Min(planliMolaHours, elapsedCapHours);
+                }
+
+                if (planliMolaHours > 0.0001)
+                {
+                    breakdownDetails.Add(new BreakdownDetailDto
+                    {
+                        Reason = "Planlı Mola",
+                        DurationHours = planliMolaHours
+                    });
+                }
 
                 // Gerçek çalışan sayısı: sadece bu makinede çalışan çalışanlar (WorkSessions'dan)
                 // Tarih aralığında bu makinede çalışmış tüm çalışanları say
@@ -1478,9 +1957,6 @@ namespace ProductivityAPI.Controllers
 
                 var efficiencyPercent = currentEfficiencyPercent;
 
-                // Sadece veri olan makineleri ekle (gerçekten çalışmış veya event kaydedilmiş olanlar)
-                // mSessions veya mEvents varsa gerçek veri var demektir
-                
                 var shiftBreakdown = BuildMachineShiftBreakdown(
                     m.Id,
                     mSessions,
@@ -1493,11 +1969,17 @@ namespace ProductivityAPI.Controllers
                     reportNow,
                     isLiveReport,
                     revisionLookup);
-                var shiftSummaries = BuildMachineShiftSummaries(shiftBreakdown);
+                var shiftSummaries = MergeConfiguredShiftSummaries(
+                    BuildMachineShiftSummaries(shiftBreakdown),
+                    m.Id,
+                    machineShiftAssignments,
+                    defaultShift,
+                    start,
+                    end);
 
-                if (mSessions.Count > 0 || mEvents.Count > 0)
-                {
-                    result.Add(new MachineEfficiencyDto
+                var openSession = mSessions.LastOrDefault(s => s.EndTime == null);
+                var openEvent = mEvents.LastOrDefault(e => e.EndTime == null);
+                var machineDto = new MachineEfficiencyDto
                     {
                         MachineId = m.Id,
                         MachineName = m.Name,
@@ -1520,15 +2002,55 @@ namespace ProductivityAPI.Controllers
                         DistinctEmployees = actualEmployeeCount, // Toplam çalışan (rapor tarihinde)
                         ActiveEmployees = activeEmployeeCount,
                         BreakdownDetails = breakdownDetails,
+                        NetBreakdownDetails = netBreakdownDetails,
                         CapacityUtilizationPercent = capacityUtilizationPercent,
                         MakineBaslatilmadiHours = makineBaslatilmadiHours,
                         ShiftBreakdown = shiftBreakdown,
                         ShiftSummaries = shiftSummaries,
-                    });
-                }
+                    };
+                ApplyMachineLiveStatus(machineDto, openSession, openEvent);
+                result.Add(machineDto);
             }
 
             return Ok(result.OrderBy(r => r.MachineName));
+        }
+
+        private static void ApplyMachineLiveStatus(
+            MachineEfficiencyDto dto,
+            MachineSession? openSession,
+            MachineEvent? openEvent)
+        {
+            if (openSession != null && openSession.EndTime == null && openSession.Status == MachineSessionStatus.Aktif)
+            {
+                dto.IsRunning = true;
+                dto.LiveStatusLabel = "Çalışıyor";
+                dto.LiveStatusSince = openSession.StartTime;
+                return;
+            }
+
+            if (openEvent != null && openEvent.EndTime == null)
+            {
+                dto.IsRunning = false;
+                dto.LiveStatusLabel = string.IsNullOrWhiteSpace(openEvent.Reason)
+                    ? "Duruş (sebep bekleniyor)"
+                    : openEvent.Reason!;
+                dto.LiveStatusReason = openEvent.Reason;
+                dto.LiveStatusSince = openEvent.StartTime;
+                return;
+            }
+
+            if (openSession != null && openSession.EndTime == null && openSession.Status == MachineSessionStatus.MakineBaşlatılmadı)
+            {
+                dto.IsRunning = false;
+                dto.LiveStatusLabel = "Makine Başlatılmadı";
+                dto.LiveStatusSince = openSession.StartTime;
+                return;
+            }
+
+            dto.IsRunning = false;
+            dto.LiveStatusLabel = "Duruyor";
+            if (openSession?.EndTime != null)
+                dto.LiveStatusSince = openSession.EndTime;
         }
 
     // GET: api/reports/employees?start=2025-09-01&end=2025-09-30
@@ -2299,6 +2821,7 @@ namespace ProductivityAPI.Controllers
         public double EffectiveHours { get; set; }
         public double EfficiencyPercent { get; set; }
         public List<BreakdownDetailDto> BreakdownDetails { get; set; } = new();
+        public List<BreakdownDetailDto> NetBreakdownDetails { get; set; } = new();
     }
 
     public class MachineShiftSummaryDto
@@ -2339,8 +2862,13 @@ namespace ProductivityAPI.Controllers
         public int DistinctEmployees { get; set; } // Toplam çalışan (rapor tarihinde)
         public int ActiveEmployees { get; set; } // YENİ: Şu anda aktif çalışan
         public List<BreakdownDetailDto> BreakdownDetails { get; set; } = new();
+        public List<BreakdownDetailDto> NetBreakdownDetails { get; set; } = new();
         public List<MachineShiftEfficiencyDto> ShiftBreakdown { get; set; } = new();
         public List<MachineShiftSummaryDto> ShiftSummaries { get; set; } = new();
+        public bool IsRunning { get; set; }
+        public string LiveStatusLabel { get; set; } = string.Empty;
+        public string? LiveStatusReason { get; set; }
+        public DateTime? LiveStatusSince { get; set; }
     }
 
     public class EmployeeEfficiencyDto

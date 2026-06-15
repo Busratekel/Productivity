@@ -20,6 +20,8 @@ namespace ProductivityAPI.Services
         private readonly Dictionary<int, DateTime> _noSignalSince = new();
         // Makinenin içinde bulunduğu aktif vardiya penceresi (çoklu vardiya geçişi için)
         private readonly Dictionary<int, string> _machineActiveShiftKey = new();
+        // Vardiya sınırında kapanan sebepli duruşu yeni vardiyaya taşımak için
+        private readonly Dictionary<int, (string Reason, MachineEventType EventType)> _pendingDowntimeContinuation = new();
         private readonly IHubContext<ProductivityHub> _hubContext;
 
         public PLCMonitoringService(
@@ -356,9 +358,7 @@ namespace ProductivityAPI.Services
                     .ToListAsync();
             }
 
-            return ShiftHelper.ResolveDefaultShift(shiftsInRange, dayDate)
-                ?? shiftsInRange.FirstOrDefault(s => s.IsActive)
-                ?? shiftsInRange.OrderBy(s => s.StartTime).ThenBy(s => s.Id).FirstOrDefault();
+            return ShiftHelper.ResolveDefaultShift(shiftsInRange, dayDate);
         }
 
         private async Task<List<Shift>> GetMachineAssignedShiftsAsync(ProductivityDbContext db, int machineId, DateTime now)
@@ -481,6 +481,64 @@ namespace ProductivityAPI.Services
 
         private static string BuildShiftWindowKey(int shiftId, DateTime windowStart)
             => $"{shiftId}:{windowStart:yyyyMMddHHmmss}";
+
+        private static bool HasKnownDowntimeReason(MachineEvent? ev)
+            => ev != null && !string.IsNullOrWhiteSpace(ev.Reason);
+
+        // MakineBaşlatılmadı yalnızca vardiya başında hiç çalışmamış makine için; açık duruş event'i varken sayılmaz.
+        private static bool ShouldTrackMakineBaslatilmadi(
+            bool isRunning,
+            MachineSession? openSession,
+            MachineEvent? openEvent)
+        {
+            if (isRunning || openSession != null)
+                return false;
+            if (openEvent != null)
+                return false;
+            return true;
+        }
+
+        private async Task<(string Reason, MachineEventType EventType)?> CaptureReasonedDowntimeForContinuationAsync(
+            ProductivityDbContext db,
+            int machineId,
+            bool isRunning)
+        {
+            if (isRunning)
+                return null;
+
+            var ev = await db.MachineEvents
+                .FirstOrDefaultAsync(e => e.MachineId == machineId && e.EndTime == null);
+            if (!HasKnownDowntimeReason(ev))
+                return null;
+
+            return (ev!.Reason!, ev.EventType);
+        }
+
+        private void RememberDowntimeContinuation(int machineId, (string Reason, MachineEventType EventType) info)
+            => _pendingDowntimeContinuation[machineId] = info;
+
+        private MachineEvent? TryCreateContinuedMachineEvent(
+            ProductivityDbContext db,
+            int machineId,
+            DateTime startTime,
+            string shiftNote)
+        {
+            if (!_pendingDowntimeContinuation.TryGetValue(machineId, out var info))
+                return null;
+
+            var continued = new MachineEvent
+            {
+                MachineId = machineId,
+                EventType = info.EventType,
+                Reason = info.Reason,
+                StartTime = startTime,
+                Description = $"Sebep devam ediyor: {info.Reason} ({shiftNote})"
+            };
+            db.MachineEvents.Add(continued);
+            _pendingDowntimeContinuation.Remove(machineId);
+            Console.WriteLine($"[DURUŞ DEVAM] Makine {machineId}: {info.Reason} yeni vardiyada devam ediyor ({startTime:HH:mm:ss}).");
+            return continued;
+        }
 
         // Biten vardiyanın açık kayıtlarını sınır saatinde kapatır (yeni vardiya başlamadan önce/aynı anda).
         private async Task<int> CloseMachineActivityAtShiftBoundaryAsync(
@@ -607,6 +665,12 @@ namespace ProductivityAPI.Services
                                 if (_machineActiveShiftKey.TryGetValue(machine.Id, out _))
                                 {
                                     // Atanmış vardiyalardan biri bitti; sonraki vardiya henüz başlamadı (kısa boşluk olabilir).
+                                    var isRunningAtShiftEnd = await plcService.IsMachineRunningAsync(machine.Id);
+                                    var continuationAtShiftEnd = await CaptureReasonedDowntimeForContinuationAsync(
+                                        db, machine.Id, isRunningAtShiftEnd);
+                                    if (continuationAtShiftEnd != null)
+                                        RememberDowntimeContinuation(machine.Id, continuationAtShiftEnd.Value);
+
                                     var closedShiftEnd = await CloseOpenMachineActivityAsync(db, machine.Id, now, "Vardiya Bitti");
                                     if (closedShiftEnd > 0)
                                     {
@@ -628,11 +692,22 @@ namespace ProductivityAPI.Services
                             }
 
                             var shiftKey = BuildShiftWindowKey(currentShift!.Id, currentWindow.Value.Start);
+                            var crossedShiftBoundary = false;
+                            string? lastBoundaryReason = null;
                             if (!_machineActiveShiftKey.TryGetValue(machine.Id, out var previousShiftKey) || previousShiftKey != shiftKey)
                             {
+                                crossedShiftBoundary = true;
                                 var boundaryReason = _machineActiveShiftKey.ContainsKey(machine.Id)
                                     ? "Vardiya Bitti"
                                     : "Vardiya Değişti";
+                                lastBoundaryReason = boundaryReason;
+
+                                var isRunningAtBoundary = await plcService.IsMachineRunningAsync(machine.Id);
+                                var continuationAtBoundary = await CaptureReasonedDowntimeForContinuationAsync(
+                                    db, machine.Id, isRunningAtBoundary);
+                                if (continuationAtBoundary != null)
+                                    RememberDowntimeContinuation(machine.Id, continuationAtBoundary.Value);
+
                                 var closedBoundary = await CloseMachineActivityAtShiftBoundaryAsync(
                                     db,
                                     machine.Id,
@@ -688,14 +763,46 @@ namespace ProductivityAPI.Services
                                 continue;
                             }
 
-                            // STATÜ 0: 2 dakika sinyal yoksa ve hiç session yoksa statü 0 session aç
-
                             var isRunning = await plcService.IsMachineRunningAsync(machine.Id);
+                            if (isRunning)
+                                _pendingDowntimeContinuation.Remove(machine.Id);
+
                             var openSession = await db.MachineSessions.FirstOrDefaultAsync(ms => ms.MachineId == machine.Id && ms.EndTime == null);
                             var openEvent = await db.MachineEvents.FirstOrDefaultAsync(e => e.MachineId == machine.Id && e.EndTime == null);
 
-                            // STATÜ 0: 2 dakika sinyal yoksa ve hiç session yoksa statü 0 session aç
-                            if (!isRunning && openSession == null && openEvent == null)
+                            if (crossedShiftBoundary && openSession == null && openEvent == null)
+                            {
+                                if (isRunning)
+                                {
+                                    db.MachineSessions.Add(new MachineSession
+                                    {
+                                        MachineId = machine.Id,
+                                        StartTime = currentWindow!.Value.Start,
+                                        IsActive = true,
+                                        Status = MachineSessionStatus.Aktif
+                                    });
+                                    openSession = await db.MachineSessions.FirstOrDefaultAsync(ms => ms.MachineId == machine.Id && ms.EndTime == null);
+                                    Console.WriteLine($"[VARDIYA BAŞI] Makine {machine.Id} için vardiya başında statü 1 session açıldı.");
+                                }
+                                else
+                                {
+                                    var continued = TryCreateContinuedMachineEvent(
+                                        db,
+                                        machine.Id,
+                                        currentWindow!.Value.Start,
+                                        lastBoundaryReason ?? "Vardiya Değişti");
+                                    if (continued != null)
+                                        openEvent = continued;
+                                    else if (ShouldTrackMakineBaslatilmadi(isRunning, openSession, openEvent))
+                                        _noSignalSince[machine.Id] = currentWindow!.Value.Start;
+                                }
+                            }
+
+                            if (openEvent != null && _noSignalSince.ContainsKey(machine.Id))
+                                _noSignalSince.Remove(machine.Id);
+
+                            // STATÜ 0: vardiya başında makine hiç çalışmadıysa, 2 dk sinyal yok → MakineBaşlatılmadı
+                            if (ShouldTrackMakineBaslatilmadi(isRunning, openSession, openEvent))
                             {
                                 if (!_noSignalSince.ContainsKey(machine.Id))
                                 {
@@ -708,15 +815,15 @@ namespace ProductivityAPI.Services
                                     var minutesPassed = (now - noSignalStart).TotalMinutes;
                                     if (minutesPassed >= 2)
                                     {
+                                        var sessionStart = noSignalStart.AddMinutes(2);
                                         var session = new MachineSession
                                         {
                                             MachineId = machine.Id,
-                                            StartTime = now,
+                                            StartTime = sessionStart,
                                             IsActive = true,
                                             Status = MachineSessionStatus.MakineBaşlatılmadı
                                         };
                                         db.MachineSessions.Add(session);
-                                        // SaveChanges burada yapılmıyor, döngü sonunda yapılacak
                                         Console.WriteLine($"[STATU0] Makine {machine.Id} için statü 0 session açıldı (MakineBaşlatılmadı, 2 dk)");
                                         _noSignalSince.Remove(machine.Id);
                                     }
@@ -726,14 +833,13 @@ namespace ProductivityAPI.Services
                                     }
                                 }
                             }
-                            // MAKİNE ÇALIŞIYORSA: HEMEN statü 1 session aç
-                            else if (isRunning)
+                            // MAKİNE ÇALIŞIYORSA: açık duruş event'i varken session açılmaz (sebep seçilmemiş veya makine hâlâ duruyor)
+                            else if (isRunning && openEvent == null)
                             {
                                 if (_noSignalSince.ContainsKey(machine.Id))
                                     _noSignalSince.Remove(machine.Id);
 
-                                // Eğer açık session yoksa statü 1 aç
-                                if (openSession == null && openEvent == null)
+                                if (openSession == null)
                                 {
                                     var session = new MachineSession
                                     {
@@ -743,9 +849,13 @@ namespace ProductivityAPI.Services
                                         Status = MachineSessionStatus.Aktif
                                     };
                                     db.MachineSessions.Add(session);
+                                    Console.WriteLine($"[STATU1] Makine {machine.Id} için statü 1 session açıldı (Makine çalışıyor)");
                                 }
-                                // Makine çalışıyorsa her döngüde logla
-                                Console.WriteLine($"[STATU1] Makine {machine.Id} için statü 1 session açıldı (Makine çalışıyor)");
+                            }
+                            else if (isRunning && openEvent != null)
+                            {
+                                // Açık event varken session yalnızca HandleMachineEventAsyncWithPlc ile açılır (sebep/kilit kuralları)
+                                await HandleMachineEventAsyncWithPlc(db, plcService, machine.Id, isRunning);
                             }
                             else
                             {

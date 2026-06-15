@@ -3,6 +3,7 @@
 # Derleme çıktıları
 bin/
 obj/
+publish/
 *.dll
 
 # Kullanıcıya özel dosyalar

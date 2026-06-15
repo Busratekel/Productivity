@@ -19,6 +19,7 @@ type MachineShiftFilterMetrics = {
   makineBaslatilmadiHours: number;
   excludedBreakHours: number;
   breakdownDetails: any[];
+  netBreakdownDetails: any[];
   windowCount: number;
   shiftLabel: string;
 };
@@ -309,11 +310,12 @@ function getMachineShiftFilterMetrics(
   const excludedBreakSum = windows.reduce((acc: number, w: any) => acc + Number(w.excludedBreakHours ?? w.ExcludedBreakHours ?? 0), 0);
   const availableHoursSum = windows.reduce((acc: number, w: any) => acc + Number(w.availableHours ?? w.AvailableHours ?? 0), 0);
   const breakdownDetails = windows.flatMap((w: any) => w.breakdownDetails || w.BreakdownDetails || []);
+  const netBreakdownDetails = windows.flatMap((w: any) => w.netBreakdownDetails || w.NetBreakdownDetails || []);
   const shiftNames = [...new Set(windows.map((w: any) => w.shiftName || w.ShiftName).filter(Boolean))];
 
   const perMachineDivisor = machines.length > 1 ? machines.length : 1;
-  const efficiency = elapsedHoursSum > 0
-    ? (operatingHoursSum / elapsedHoursSum) * 100
+  const efficiency = availableHoursSum > 0 && workingHoursSum > 0
+    ? (workingHoursSum / availableHoursSum) * 100
     : 0;
 
   return {
@@ -326,6 +328,7 @@ function getMachineShiftFilterMetrics(
     makineBaslatilmadiHours: makineBaslatilmadiSum / perMachineDivisor,
     excludedBreakHours: excludedBreakSum / perMachineDivisor,
     breakdownDetails,
+    netBreakdownDetails,
     windowCount: windows.length,
     shiftLabel: selectedShiftIds.length
       ? shiftNames.join(' + ')
@@ -415,20 +418,36 @@ function collectAssignedShiftsFromMachine(machine: any): ShiftSummaryOption[] {
   return Array.from(map.values()).sort((a, b) => a.shiftName.localeCompare(b.shiftName));
 }
 
+function resolveDefaultShiftFromCatalog(shiftsCatalog: ShiftFE[]): ShiftSummaryOption | null {
+  const defaultShift = shiftsCatalog.find((s) => s.isDefault && s.isActive);
+  if (!defaultShift) return null;
+  return {
+    shiftId: defaultShift.id,
+    shiftName: defaultShift.name,
+    avgEfficiencyPercent: 0,
+  };
+}
+
 function resolveEffectiveAssignedShifts(
   machine: any,
-  assignedShifts: ShiftSummaryOption[]
+  assignedShifts: ShiftSummaryOption[],
+  shiftsCatalog: ShiftFE[] = []
 ): ShiftSummaryOption[] {
   if (assignedShifts.length) return assignedShifts;
-  return collectAssignedShiftsFromMachine(machine);
+  const fromReport = collectAssignedShiftsFromMachine(machine);
+  if (fromReport.length) return fromReport;
+  // Atama yoksa varsayılan vardiya
+  const defaultShift = resolveDefaultShiftFromCatalog(shiftsCatalog);
+  return defaultShift ? [defaultShift] : [];
 }
 
 function resolveDefaultMachineChartShiftIds(
   machine: any,
   assignedShifts: ShiftSummaryOption[],
   isLiveRange: boolean,
+  shiftsCatalog: ShiftFE[] = [],
 ): number[] {
-  const effectiveShifts = resolveEffectiveAssignedShifts(machine, assignedShifts);
+  const effectiveShifts = resolveEffectiveAssignedShifts(machine, assignedShifts, shiftsCatalog);
   const assignedIds = effectiveShifts.map((s) => s.shiftId);
   if (!assignedIds.length) return [];
 
@@ -478,6 +497,8 @@ function scaleBreakdownHoursMap(
   return Object.fromEntries(entries.map(([reason, hours]) => [reason, hours * scale]));
 }
 
+type CalloutSide = 'right' | 'left' | 'top' | 'bottom';
+
 type MachineChartCalloutSpec = {
   startAngle: number;
   endAngle: number;
@@ -488,33 +509,31 @@ type MachineChartCalloutSpec = {
   valueText: string;
   percent: string;
   arcPoint: { x: number; y: number };
+  midAngle: number;
+  side: CalloutSide;
   spineX: number;
+  spineY: number;
   labelX: number;
   labelY: number;
   boxWidth: number;
   boxHeight: number;
-  isRight: boolean;
 };
 
-const CALLOUT_CHAR_WIDTH = 6.8;
-const CALLOUT_BOX_PADDING_X = 14;
-const CALLOUT_BOX_HEIGHT = 38;
-const CALLOUT_BOX_GAP = 10;
+const CALLOUT_CHAR_WIDTH = 6.5;
+const CALLOUT_BOX_PADDING_X = 18;
+const CALLOUT_BOX_HEIGHT = 36;
+const CALLOUT_BOX_GAP = 8;
+const CALLOUT_SPINE_LANE = 10;
 
 function estimateMachineChartCalloutBox(label: string, valueMinutes: number) {
   const valueText = `${Math.max(0, Math.round(Number(valueMinutes || 0)))} dk`;
-  const shortLabel = label.length > 22 ? `${label.slice(0, 20)}…` : label;
+  const shortLabel = label.length > 26 ? `${label.slice(0, 24)}…` : label;
   const boxWidth = Math.max(shortLabel.length, valueText.length) * CALLOUT_CHAR_WIDTH + CALLOUT_BOX_PADDING_X;
   return { shortLabel, valueText, boxWidth, boxHeight: CALLOUT_BOX_HEIGHT };
 }
 
-function calloutCenterGap(a: MachineChartCalloutSpec, b: MachineChartCalloutSpec) {
-  return a.boxHeight / 2 + CALLOUT_BOX_GAP + b.boxHeight / 2;
-}
-
 function getCalloutBounds(spec: MachineChartCalloutSpec) {
-  const textX = spec.labelX + (spec.isRight ? 6 : -6);
-  const boxX = spec.isRight ? textX - 4 : textX - spec.boxWidth + 4;
+  const boxX = spec.labelX - spec.boxWidth / 2;
   const boxY = spec.labelY - spec.boxHeight / 2;
   return {
     left: boxX,
@@ -522,6 +541,179 @@ function getCalloutBounds(spec: MachineChartCalloutSpec) {
     top: boxY,
     bottom: boxY + spec.boxHeight,
   };
+}
+
+function getCalloutQuadrant(midAngle: number): CalloutSide {
+  const angle = ((midAngle % 360) + 360) % 360;
+  if (angle >= 45 && angle < 135) return 'right';
+  if (angle >= 135 && angle < 225) return 'bottom';
+  if (angle >= 225 && angle < 315) return 'left';
+  return 'top';
+}
+
+function rebalanceCalloutSides(specs: MachineChartCalloutSpec[], maxPerSide = 5) {
+  const groups: Record<CalloutSide, MachineChartCalloutSpec[]> = {
+    right: [],
+    left: [],
+    top: [],
+    bottom: [],
+  };
+  specs.forEach((spec) => groups[spec.side].push(spec));
+
+  const fallbacks: Record<CalloutSide, CalloutSide[]> = {
+    left: ['top', 'bottom', 'right'],
+    right: ['bottom', 'top', 'left'],
+    top: ['left', 'right', 'bottom'],
+    bottom: ['right', 'left', 'top'],
+  };
+
+  (['left', 'right', 'top', 'bottom'] as CalloutSide[]).forEach((side) => {
+    while (groups[side].length > maxPerSide) {
+      const moving = [...groups[side]].sort((a, b) => {
+        if (a.value !== b.value) return a.value - b.value;
+        return a.midAngle - b.midAngle;
+      })[0];
+      groups[side] = groups[side].filter((spec) => spec !== moving);
+      const target = fallbacks[side].find((candidate) => groups[candidate].length < maxPerSide) || fallbacks[side][0];
+      moving.side = target;
+      groups[target].push(moving);
+    }
+  });
+}
+
+type CalloutPadding = {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+};
+
+function estimateRequiredCalloutPadding(
+  specs: MachineChartCalloutSpec[],
+  radius: number,
+  stroke: number,
+  chartDiameter: number
+): CalloutPadding {
+  const groups: Record<CalloutSide, MachineChartCalloutSpec[]> = {
+    right: [],
+    left: [],
+    top: [],
+    bottom: [],
+  };
+  specs.forEach((spec) => groups[spec.side].push(spec));
+
+  const CONNECTOR = 12;
+  const LABEL_GAP = 8;
+  const MARGIN = 10;
+  const MIN_PAD = 48;
+  const MAX_PAD = 250;
+  const ringOuter = radius + stroke / 2;
+  const half = chartDiameter / 2;
+
+  const horizontalPad = (group: MachineChartCalloutSpec[]) => {
+    if (!group.length) return MIN_PAD;
+    const maxBoxWidth = Math.max(...group.map((spec) => spec.boxWidth), 80);
+    const laneSpan = Math.max(0, group.length - 1) * CALLOUT_SPINE_LANE;
+    const need = ringOuter + CONNECTOR + LABEL_GAP + laneSpan + maxBoxWidth + MARGIN - half;
+    return Math.min(MAX_PAD, Math.max(MIN_PAD, Math.ceil(need)));
+  };
+
+  const verticalPad = (group: MachineChartCalloutSpec[]) => {
+    if (!group.length) return MIN_PAD;
+    const maxBoxHeight = Math.max(...group.map((spec) => spec.boxHeight), CALLOUT_BOX_HEIGHT);
+    const laneSpan = Math.max(0, group.length - 1) * CALLOUT_SPINE_LANE;
+    const need = ringOuter + CONNECTOR + LABEL_GAP + laneSpan + maxBoxHeight + MARGIN - half;
+    return Math.min(MAX_PAD, Math.max(MIN_PAD, Math.ceil(need)));
+  };
+
+  return {
+    left: horizontalPad(groups.left),
+    right: horizontalPad(groups.right),
+    top: verticalPad(groups.top),
+    bottom: verticalPad(groups.bottom),
+  };
+}
+
+function layoutVerticalCallouts(
+  group: MachineChartCalloutSpec[],
+  side: 'left' | 'right',
+  chartCx: number,
+  chartCy: number,
+  radius: number,
+  stroke: number
+) {
+  if (!group.length) return;
+
+  const CONNECTOR = 12;
+  const LABEL_GAP = 8;
+  const ringOuter = radius + stroke / 2;
+  const laneSpan = Math.max(0, group.length - 1) * CALLOUT_SPINE_LANE;
+  const pieEdgeX = side === 'right' ? chartCx + ringOuter : chartCx - ringOuter;
+  const baseSpineX = side === 'right'
+    ? pieEdgeX + CONNECTOR
+    : pieEdgeX - CONNECTOR;
+  const columnEdgeX = side === 'right'
+    ? baseSpineX + LABEL_GAP + laneSpan
+    : baseSpineX - LABEL_GAP - laneSpan;
+
+  group.sort((a, b) => a.arcPoint.y - b.arcPoint.y);
+
+  const step = CALLOUT_BOX_HEIGHT + CALLOUT_BOX_GAP;
+  const totalHeight = group.length * step - CALLOUT_BOX_GAP;
+  let cursorY = chartCy - totalHeight / 2 + CALLOUT_BOX_HEIGHT / 2;
+
+  group.forEach((spec, index) => {
+    spec.side = side;
+    spec.spineX = side === 'right'
+      ? baseSpineX + index * CALLOUT_SPINE_LANE
+      : baseSpineX - index * CALLOUT_SPINE_LANE;
+    spec.spineY = cursorY;
+    spec.labelY = cursorY;
+    spec.labelX = side === 'right'
+      ? columnEdgeX + spec.boxWidth / 2
+      : columnEdgeX - spec.boxWidth / 2;
+    cursorY += step;
+  });
+}
+
+function layoutHorizontalCallouts(
+  group: MachineChartCalloutSpec[],
+  side: 'top' | 'bottom',
+  chartCx: number,
+  chartCy: number,
+  radius: number,
+  stroke: number
+) {
+  if (!group.length) return;
+
+  const CONNECTOR = 12;
+  const LABEL_GAP = 8;
+  const ringOuter = radius + stroke / 2;
+  const pieEdgeY = side === 'top' ? chartCy - ringOuter : chartCy + ringOuter;
+  const spineY = side === 'top' ? pieEdgeY - CONNECTOR : pieEdgeY + CONNECTOR;
+  const laneSpan = Math.max(0, group.length - 1) * CALLOUT_SPINE_LANE;
+  const rowEdgeY = side === 'top'
+    ? spineY - LABEL_GAP - laneSpan
+    : spineY + LABEL_GAP + laneSpan;
+
+  group.sort((a, b) => a.arcPoint.x - b.arcPoint.x);
+
+  const totalWidth = group.reduce((sum, spec) => sum + spec.boxWidth, 0)
+    + Math.max(0, group.length - 1) * CALLOUT_BOX_GAP;
+  let cursorX = chartCx - totalWidth / 2;
+
+  group.forEach((spec, index) => {
+    spec.side = side;
+    spec.spineY = side === 'top'
+      ? spineY - index * CALLOUT_SPINE_LANE
+      : spineY + index * CALLOUT_SPINE_LANE;
+    spec.labelX = cursorX + spec.boxWidth / 2;
+    spec.labelY = side === 'top'
+      ? rowEdgeY - spec.boxHeight / 2
+      : rowEdgeY + spec.boxHeight / 2;
+    spec.spineX = spec.labelX;
+    cursorX += spec.boxWidth + CALLOUT_BOX_GAP;
+  });
 }
 
 function polarToCartesian(cx: number, cy: number, r: number, angle: number) {
@@ -535,14 +727,9 @@ function buildMachineChartCallouts(
   chartCy: number,
   radius: number,
   stroke: number,
-  totalPieMin: number,
-  svgSize: number,
-  calloutPadding: number
+  totalPieMin: number
 ): MachineChartCalloutSpec[] {
-  const MIN_SLICE_ANGLE = 2;
-  const SPINE_GAP = 18;
-  const SPINE_LANE = 6;
-  const LABEL_GAP = 10;
+  const MIN_SLICE_ANGLE = 1.5;
 
   const specs = arcs
     .filter((arc) => arc.end > arc.start && arc.value > 0 && (arc.end - arc.start) >= MIN_SLICE_ANGLE)
@@ -551,11 +738,7 @@ function buildMachineChartCallouts(
       const midAngle = arc.start + sliceAngle / 2;
       const percent = totalPieMin > 0 ? ((arc.value / totalPieMin) * 100).toFixed(1) : '0.0';
       const arcPoint = polarToCartesian(chartCx, chartCy, radius, midAngle);
-      const isRight = Math.cos((midAngle - 90) * Math.PI / 180) >= 0;
       const box = estimateMachineChartCalloutBox(arc.label, arc.value);
-      const spineX = isRight
-        ? chartCx + radius + stroke / 2 + SPINE_GAP
-        : chartCx - radius - stroke / 2 - SPINE_GAP;
 
       return {
         startAngle: arc.start,
@@ -567,68 +750,25 @@ function buildMachineChartCallouts(
         valueText: box.valueText,
         percent,
         arcPoint,
-        spineX,
-        labelX: spineX,
-        labelY: arcPoint.y,
+        midAngle,
+        side: getCalloutQuadrant(midAngle),
+        spineX: 0,
+        spineY: 0,
+        labelX: 0,
+        labelY: 0,
         boxWidth: box.boxWidth,
         boxHeight: box.boxHeight,
-        isRight,
       };
     });
 
-  const minY = calloutPadding + specs.reduce((max, spec) => Math.max(max, spec.boxHeight / 2), 12);
-  const maxY = svgSize - calloutPadding - specs.reduce((max, spec) => Math.max(max, spec.boxHeight / 2), 12);
+  rebalanceCalloutSides(specs, 4);
 
-  const layoutSide = (group: MachineChartCalloutSpec[], isRight: boolean) => {
-    if (group.length === 0) return;
-    group.sort((a, b) => a.labelY - b.labelY);
+  layoutVerticalCallouts(specs.filter((spec) => spec.side === 'right'), 'right', chartCx, chartCy, radius, stroke);
+  layoutVerticalCallouts(specs.filter((spec) => spec.side === 'left'), 'left', chartCx, chartCy, radius, stroke);
+  layoutHorizontalCallouts(specs.filter((spec) => spec.side === 'top'), 'top', chartCx, chartCy, radius, stroke);
+  layoutHorizontalCallouts(specs.filter((spec) => spec.side === 'bottom'), 'bottom', chartCx, chartCy, radius, stroke);
 
-    for (let i = 1; i < group.length; i += 1) {
-      const prev = group[i - 1];
-      const curr = group[i];
-      const minGap = calloutCenterGap(prev, curr);
-      if (curr.labelY - prev.labelY < minGap) {
-        curr.labelY = prev.labelY + minGap;
-      }
-    }
-
-    const overflow = group[group.length - 1].labelY + group[group.length - 1].boxHeight / 2 - maxY;
-    if (overflow > 0) {
-      group.forEach((item) => { item.labelY -= overflow; });
-    }
-
-    const underflow = minY - (group[0].labelY - group[0].boxHeight / 2);
-    if (underflow > 0) {
-      group.forEach((item) => { item.labelY += underflow; });
-    }
-
-    for (let i = group.length - 1; i > 0; i -= 1) {
-      const next = group[i];
-      const curr = group[i - 1];
-      const minGap = calloutCenterGap(curr, next);
-      if (next.labelY - curr.labelY < minGap) {
-        curr.labelY = next.labelY - minGap;
-      }
-    }
-
-    const baseSpineX = group[0].spineX;
-    const laneSpan = Math.max(0, group.length - 1) * SPINE_LANE;
-    const labelColumnX = isRight
-      ? baseSpineX + laneSpan + LABEL_GAP - 2
-      : baseSpineX - laneSpan - LABEL_GAP + 2;
-
-    group.forEach((spec, index) => {
-      spec.spineX = isRight ? baseSpineX + index * SPINE_LANE : baseSpineX - index * SPINE_LANE;
-      spec.labelX = labelColumnX;
-    });
-  };
-
-  const rightSpecs = specs.filter((spec) => spec.isRight);
-  const leftSpecs = specs.filter((spec) => !spec.isRight);
-  layoutSide(rightSpecs, true);
-  layoutSide(leftSpecs, false);
-
-  return [...rightSpecs, ...leftSpecs];
+  return specs;
 }
 
 function getMachineChartMetrics(
@@ -656,11 +796,11 @@ function getMachineChartMetrics(
   if (machines.length !== 1) return null;
 
   const machine = machines[0];
-  const effectiveShifts = resolveEffectiveAssignedShifts(machine, assignedShifts);
+  const effectiveShifts = resolveEffectiveAssignedShifts(machine, assignedShifts, shiftsCatalog);
   const singleDayLive = reportStart && reportEnd
     ? isSingleDayLiveReport(reportStart, reportEnd)
     : isLiveRange;
-  const defaultIds = resolveDefaultMachineChartShiftIds(machine, assignedShifts, singleDayLive);
+  const defaultIds = resolveDefaultMachineChartShiftIds(machine, assignedShifts, singleDayLive, shiftsCatalog);
   if (!defaultIds.length) return null;
 
   const metrics = getMachineShiftFilterMetrics(
@@ -1558,16 +1698,26 @@ const AdminPanel: React.FC = () => {
 
       const shiftsData: ShiftFE[] = shiftRes.ok ? await shiftRes.json() : [];
       const existingAssignments = assignmentRes.ok ? await assignmentRes.json() : [];
-      const rows = dedupeMachineShiftAssignments(existingAssignments, shiftsData);
+      const rows = dedupeMachineShiftAssignments(
+        existingAssignments.filter((a: any) => a.isActive),
+        shiftsData
+      );
 
       setShifts(shiftsData);
       setMachineShiftRows(rows);
       setMachineShiftAddId('');
 
-      const dateSource = rows[0] || (existingAssignments || [])[0];
+      const dateSource = rows[0] || (existingAssignments || []).find((a: any) => a.isActive) || (existingAssignments || [])[0];
+      const today = new Date().toISOString().slice(0, 10);
+      const defaultStart = machine.scheduleStartDate
+        ? String(machine.scheduleStartDate).substring(0, 10)
+        : today;
+      const defaultEnd = machine.scheduleEndDate
+        ? String(machine.scheduleEndDate).substring(0, 10)
+        : defaultStart;
       setMachineShiftForm({
-        startDate: dateSource?.startDate ? String(dateSource.startDate).substring(0, 10) : new Date().toISOString().slice(0, 10),
-        endDate: dateSource?.endDate ? String(dateSource.endDate).substring(0, 10) : '',
+        startDate: dateSource?.startDate ? String(dateSource.startDate).substring(0, 10) : defaultStart,
+        endDate: dateSource?.endDate ? String(dateSource.endDate).substring(0, 10) : defaultEnd,
       });
 
       setSelectedMachineShiftMachine(machine);
@@ -1590,12 +1740,18 @@ const AdminPanel: React.FC = () => {
     }
     const shift = shifts.find((s) => s.id === shiftId);
     if (!shift) return;
+    const today = new Date().toISOString().slice(0, 10);
+    const startDate = machineShiftForm.startDate || today;
+    const endDate = machineShiftForm.endDate || startDate;
+    if (!machineShiftForm.endDate) {
+      setMachineShiftForm((prev) => ({ ...prev, startDate, endDate }));
+    }
     setMachineShiftRows((prev) => [...prev, {
       shiftId,
       shiftName: shift.name,
       shiftTimeLabel: `${shift.startTime.substring(0, 5)} - ${shift.endTime.substring(0, 5)}`,
-      startDate: machineShiftForm.startDate,
-      endDate: machineShiftForm.endDate,
+      startDate,
+      endDate,
       isActive: true,
     }].sort((a, b) => a.shiftName.localeCompare(b.shiftName)));
     setMachineShiftAddId('');
@@ -1605,26 +1761,54 @@ const AdminPanel: React.FC = () => {
     setMachineShiftRows((prev) => prev.filter((row) => row.shiftId !== shiftId));
   };
 
+  const buildMachineShiftRowsForSave = (): MachineShiftAssignmentRow[] => {
+    const startDate = machineShiftForm.startDate || new Date().toISOString().slice(0, 10);
+    const endDate = machineShiftForm.endDate || startDate;
+    let rows = [...machineShiftRows];
+    const pendingId = Number(machineShiftAddId);
+    if (!Number.isNaN(pendingId) && !rows.some((row) => row.shiftId === pendingId)) {
+      const shift = shifts.find((s) => s.id === pendingId);
+      if (shift) {
+        rows = [...rows, {
+          shiftId: pendingId,
+          shiftName: shift.name,
+          shiftTimeLabel: `${shift.startTime.substring(0, 5)} - ${shift.endTime.substring(0, 5)}`,
+          startDate,
+          endDate,
+          isActive: true,
+        }].sort((a, b) => a.shiftName.localeCompare(b.shiftName));
+      }
+    }
+    return rows;
+  };
+
   const saveMachineShiftAssignment = async () => {
     if (!selectedMachineShiftMachine) return;
-    if (!machineShiftRows.length) {
-      setError('En az bir vardiya ekleyin');
+
+    const rowsToSave = buildMachineShiftRowsForSave();
+
+    if (rowsToSave.length > 0 && (!machineShiftForm.startDate || !machineShiftForm.endDate)) {
+      setError('Atama için başlangıç ve bitiş tarihi gerekli');
       return;
     }
-    if (!machineShiftForm.startDate || !machineShiftForm.endDate) {
-      setError('Başlangıç ve bitiş tarihi gerekli');
+
+    const startDate = machineShiftForm.startDate || new Date().toISOString().slice(0, 10);
+    const endDate = machineShiftForm.endDate || startDate;
+
+    if (startDate > endDate) {
+      setError('Başlangıç tarihi bitiş tarihinden sonra olamaz');
       return;
     }
 
     setSavingMachineShift(true);
     try {
-      const res = await fetch(`${API_BASE_URL}/machineshiftassignments/machine/${selectedMachineShiftMachine.id}/sync`, {
+      const res = await fetch(apiUrl(`/machineshiftassignments/machine/${selectedMachineShiftMachine.id}/sync`), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          startDate: machineShiftForm.startDate,
-          endDate: machineShiftForm.endDate,
-          assignments: machineShiftRows.map((row) => ({
+          startDate,
+          endDate,
+          assignments: rowsToSave.map((row) => ({
             shiftId: row.shiftId,
             isActive: row.isActive,
           })),
@@ -1632,13 +1816,22 @@ const AdminPanel: React.FC = () => {
       });
 
       if (!res.ok) {
-        throw new Error(await res.text());
+        const errText = await res.text();
+        throw new Error(errText || `Kayıt başarısız (HTTP ${res.status})`);
       }
 
       const data = await res.json();
-      setMachineShiftRows(dedupeMachineShiftAssignments(data, shifts));
+      setMachineShiftRows(dedupeMachineShiftAssignments(
+        (data || []).filter((a: any) => a.isActive),
+        shifts
+      ));
+      setMachineShiftAddId('');
 
-      setSuccess('Makine vardiya ataması kaydedildi');
+      setSuccess(
+        rowsToSave.length > 0
+          ? `${selectedMachineShiftMachine.name}: ${rowsToSave.map((r) => r.shiftName).join(', ')} (${startDate} – ${endDate}) kaydedildi`
+          : 'Atamalar kaldırıldı; makine varsayılan vardiyayı kullanacak'
+      );
       setShowMachineShiftModal(false);
       setSelectedMachineShiftMachine(null);
     } catch (err: any) {
@@ -3763,13 +3956,37 @@ const AdminPanel: React.FC = () => {
             <div className="modal-overlay" onClick={() => { setShowMachineShiftModal(false); setSelectedMachineShiftMachine(null); }}>
               <div className="modal-content" style={{ maxWidth: '980px' }} onClick={(e) => e.stopPropagation()}>
                 <h3>📅 {selectedMachineShiftMachine.name} - Vardiya Atama</h3>
-                <p style={{ marginTop: '0.5rem', color: '#666' }}>
-                  Bu makineye atanan vardiyalar listelenir. <strong>Aktif</strong> olanlar rapor ve verimlilik hesabında kullanılır; <strong>Pasif</strong> olanlar yok sayılır.
+                <p style={{ marginTop: '0.5rem', color: '#666', lineHeight: 1.5 }}>
+                  Bu ekranda <strong>hangi vardiyanın hangi tarihler arasında</strong> bu makineye uygulanacağını tanımlarsınız.
+                  Liste boş kaydedilirse makine <strong>varsayılan (işaretli) vardiyayı</strong> kullanır.
                 </p>
+                {(selectedMachineShiftMachine.scheduleStartDate || selectedMachineShiftMachine.scheduleEndDate) && (
+                  <div style={{
+                    marginTop: '10px',
+                    padding: '10px 12px',
+                    background: '#f0f9ff',
+                    border: '1px solid #bae6fd',
+                    borderRadius: '8px',
+                    fontSize: '13px',
+                    color: '#0c4a6e',
+                    lineHeight: 1.45,
+                  }}>
+                    <strong>Makine planı (schedule):</strong>{' '}
+                    {selectedMachineShiftMachine.scheduleStartDate
+                      ? String(selectedMachineShiftMachine.scheduleStartDate).substring(0, 10)
+                      : '—'}
+                    {' – '}
+                    {selectedMachineShiftMachine.scheduleEndDate
+                      ? String(selectedMachineShiftMachine.scheduleEndDate).substring(0, 10)
+                      : '—'}
+                    <br />
+                    PLC izleme ve “planlı çalışma” yalnızca bu plan tarihleri içinde yapılır. Vardiya atama tarihleri ise rapor/verimlilikte hangi vardiya saatinin sayılacağını belirler; plan tarihleriyle aynı olması önerilir.
+                  </div>
+                )}
 
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginTop: '1rem' }}>
                   <div>
-                    <label style={{ display: 'block', marginBottom: '5px', fontSize: '0.85rem', fontWeight: 500 }}>Başlangıç Tarihi</label>
+                    <label style={{ display: 'block', marginBottom: '5px', fontSize: '0.85rem', fontWeight: 500 }}>Atama başlangıç tarihi</label>
                     <input
                       type="date"
                       className="form-input"
@@ -3779,7 +3996,7 @@ const AdminPanel: React.FC = () => {
                     />
                   </div>
                   <div>
-                    <label style={{ display: 'block', marginBottom: '5px', fontSize: '0.85rem', fontWeight: 500 }}>Bitiş Tarihi</label>
+                    <label style={{ display: 'block', marginBottom: '5px', fontSize: '0.85rem', fontWeight: 500 }}>Atama bitiş tarihi</label>
                     <input
                       type="date"
                       className="form-input"
@@ -3807,9 +4024,12 @@ const AdminPanel: React.FC = () => {
                       ))}
                   </select>
                   <button type="button" className="btn btn-secondary" onClick={addMachineShiftRow}>
-                    + Ekle
+                    + Listeye ekle
                   </button>
                 </div>
+                <p style={{ marginTop: '6px', fontSize: '12px', color: '#64748b' }}>
+                  Vardiya seçip <strong>Kaydet</strong> de yeterli (+ Listeye ekle zorunlu değil). Birden fazla vardiya için önce listeye ekleyin.
+                </p>
 
                 <div className="table-container" style={{ maxHeight: '40vh', overflowY: 'auto', marginTop: '1rem' }}>
                   <table className="data-table">
@@ -3858,7 +4078,7 @@ const AdminPanel: React.FC = () => {
                       )) : (
                         <tr>
                           <td colSpan={6} style={{ textAlign: 'center', color: '#666' }}>
-                            Henüz vardiya eklenmedi. Yukarıdan vardiya seçip &quot;Ekle&quot;ye basın.
+                            Vardiya seçin ve Kaydet&apos;e basın — veya + Listeye ekle ile tabloya ekleyin. Boş kayıt = varsayılan vardiya.
                           </td>
                         </tr>
                       )}
@@ -5077,46 +5297,11 @@ const AdminPanel: React.FC = () => {
       );
     }else if (activeReportChartSubTab === 'machine-charts') {
           // Değişkenler if dışına taşındı, değer ataması if içinde
-          let dd = 0;
-          let toplamdurus2 = 0;
-          let operatingHours = 0;
+          let dataOverflowMinutes = 0;
           if (machineReport && machineReport.length > 0) {
             const selectedMachineId = machineChartMachineId === 'all' ? null : Number(machineChartMachineId);
             const pick = selectedMachineId === null ? null : machineReport.find((x:any)=> Number(x.machineId) === selectedMachineId);
-            const list = pick ? [pick] : machineReport;
-
-            // BreakdownDetails üzerinden kategorileri ayır - Geliştirilmiş normalize fonksiyonu
-            const norm = (s:string)=> {
-              if (!s) return '';
-              return s.toLowerCase()
-                .replace(/ı/g,'i')
-                .replace(/ğ/g,'g')
-                .replace(/ü/g,'u')
-                .replace(/ş/g,'s')
-                .replace(/ö/g,'o')
-                .replace(/ç/g,'c')
-                .replace(/\s+/g, '') // Boşlukları kaldır
-                .trim();
-            };
-            // --- TÜM DİLİMLER breakdownDetails ÜZERİNDEN ---
-            // Tüm breakdownDetails'ı topla ve kategorilere ayır
-            const sumByReason = (label:string) => {
-              const allBreakdown = list.flatMap((r:any) => (r.breakdownDetails || r.BreakdownDetails || []));
-              const normLabel = norm(label);
-              return allBreakdown
-                .filter((d:any) => norm(d.reason||d.Reason) === normLabel)
-                .reduce((acc:number, d:any) => acc + Number(d.durationHours || d.DurationHours || 0), 0);
-            };
-            // const arizaHours = sumByReason('Makine Arızası');
-            // const iplikHours = sumByReason('İplik Değişimi');
-            // const operatorBreakHours = sumByReason('Operatör Molası');
-            // const uretimPlaniDegisikligiHours = sumByReason('Üretim Planı Değişikliği');
-            // const urunDegisimiHours = sumByReason('Ürün Değişimi');
-            // const elyafSarmaHours = sumByReason('Elyaf Sorma');
-            // const tikanmaHours = sumByReason('Tıkanma');
-            // const tanimsizHours = sumByReason('Tanımsız Duruş');
             if (pick) {
-              const todayKey = getLocalDateKey();
               const isLiveRange = isSingleDayLiveReport(reportStart, reportEnd);
               const chartMetrics = getMachineChartMetrics(
                 [pick],
@@ -5127,19 +5312,23 @@ const AdminPanel: React.FC = () => {
                 reportStart,
                 reportEnd
               );
-              operatingHours = chartMetrics
-                ? chartMetrics.operatingHours
-                : Number(pick.operatingHours ?? pick.OperatingHours ?? 0);
-              const breakdownSum = chartMetrics
-                ? chartMetrics.breakdownDetails.reduce(
-                    (acc: number, d: any) => acc + Number(d.durationHours || d.DurationHours || 0),
-                    0
-                  ) + chartMetrics.makineBaslatilmadiHours
-                : (pick.breakdownDetails || pick.BreakdownDetails || [])
-                    .reduce((acc: number, d: any) => acc + Number(d.durationHours || d.DurationHours || 0), 0)
-                  + Number(pick.makineBaslatilmadiHours || pick.MakineBaslatilmadiHours || 0);
-              toplamdurus2 = breakdownSum;
-              dd = toplamdurus2 - operatingHours;
+              if (chartMetrics) {
+                const netWorkingMin = Math.round(chartMetrics.workingHours * 60);
+                const downtimeMin = Math.round((chartMetrics.breakdownHours + chartMetrics.makineBaslatilmadiHours) * 60);
+                const excludedMin = Math.round(chartMetrics.excludedBreakHours * 60);
+                const elapsedMin = Math.round(chartMetrics.shiftHours * 60);
+                // Net çalışma + net duruş + planlı mola (mola dahil değil) ≈ geçen süre
+                dataOverflowMinutes = netWorkingMin + downtimeMin + excludedMin - elapsedMin;
+              } else {
+                const netWorkingMin = Math.round(Number(pick.effectiveHours ?? pick.EffectiveHours ?? 0) * 60);
+                const downtimeMin = Math.round(
+                  Number(pick.breakdownHours ?? pick.BreakdownHours ?? 0) * 60
+                  + Number(pick.makineBaslatilmadiHours ?? pick.MakineBaslatilmadiHours ?? 0) * 60
+                );
+                const excludedMin = Math.round(Number(pick.excludedBreakHours ?? pick.ExcludedBreakHours ?? 0) * 60);
+                const elapsedMin = Math.round(Number(pick.elapsedShiftHours ?? pick.ElapsedShiftHours ?? pick.totalShiftHours ?? pick.TotalShiftHours ?? 0) * 60);
+                dataOverflowMinutes = netWorkingMin + downtimeMin + excludedMin - elapsedMin;
+              }
             }
           }
       return (
@@ -5147,12 +5336,16 @@ const AdminPanel: React.FC = () => {
           <h2>🏭 Makine Grafikler</h2>
           {/* Legend Açıklama Kutusu */}
           <div style={{ background: '#f1f5f9', border: '1px solid #cbd5e1', borderRadius: 8, padding: '12px 16px', margin: '12px 0', fontSize: 13, color: '#334155', maxWidth: 720 }}>
-            <div style={{ marginBottom: '6px' }}><b>Verimlilik:</b> Çalışma Süresi ÷ Geçen Süre × 100</div>
+            <div style={{ marginBottom: '6px' }}><b>Verimlilik:</b> Net Çalışma ÷ Kullanılabilir Süre × 100</div>
             <ul style={{ margin: '8px 0 0 0', padding: '0 0 0 18px' }}>
-              <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#7c3aed', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Vardiya seçimi:</b> Makineye özel vardiya atanmışsa o vardiyalar kullanılır. Atama yoksa varsayılan vardiya (Sabah Vardiyası) baz alınır.</li>
+              <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#7c3aed', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Vardiya seçimi:</b> Makineye özel vardiya atanmışsa o vardiyalar kullanılır. Atama yoksa yalnızca <strong>varsayılan olarak işaretlenmiş</strong> vardiya baz alınır.</li>
               <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#0ea5e9', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Geçen Süre:</b> Seçili vardiyanın pencerelerinin toplamı (mola dahil). Tek gün canlıda devam eden vardiya şimdiye kadar; çok günlü aralıkta her günün o vardiyası ayrı toplanır (ör. 10.06 tam 480 dk + 11.06 şu ana kadar).</li>
-              <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#16a34a', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Çalışma:</b> MachineSession kayıtlarının toplam süresi (makine gerçekten çalıştığı süre).</li>
-              <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#ef4444', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Toplam Duruş:</b> Kayıtlı duruşların toplamı (arıza, tanımsız, makine başlatılmadı vb.). Çalışma + duruş geçen süreye eşit olmak zorunda değil.</li>
+              <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#16a34a', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Toplam Çalışma:</b> MachineSession kayıtlarının toplam süresi (makine gerçekten çalıştığı süre).</li>
+              <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#ef4444', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Toplam Duruş:</b> Net plansız duruşlar; detay kartındaki kalemlerin toplamı bu değere eşittir.</li>
+              <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#a78bfa', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Planlı Mola:</b> Yalnızca &quot;mola dahil değil&quot; makinelerde. Vardiya molası süresi; duruş sayılmaz. Molada çalışılırsa Toplam Çalışma&apos;ya eklenir.</li>
+              <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#cbd5e1', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Vardiya molası / boş süre:</b> &quot;Mola dahil çalışma&quot; makinelerde geçen sürenin kalan kısmı (mola ve kayıtsız boşluk).</li>
+              <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#f59e0b', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Mola dahil değil:</b> Yemek/çay molasındaki duruş kayıtları plansız duruş sayılmaz; planlı mola olarak ayrı gösterilir. Molada çalışılırsa Toplam Çalışma&apos;ya eklenir.</li>
+              <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#6366f1', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Kullanılabilir Süre:</b> Geçen süre − &quot;mola dahil değil&quot; planlı molalar (verimlilik paydası).</li>
               <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#fbbf24', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Tanımsız Duruş:</b> Makine durmuş ama duruş sebebi henüz girilmemiş kayıtlar.</li>
               <li><span style={{ display: 'inline-block', width: 14, height: 14, background: '#94a3b8', borderRadius: 3, marginRight: 6, verticalAlign: 'middle' }}></span> <b>Makine Başlatılmadı:</b> Vardiya başında makinenin hiç başlatılmadığı süre.</li>
             </ul>
@@ -5178,11 +5371,21 @@ const AdminPanel: React.FC = () => {
                   const pickForShifts = machineReport.find((x:any)=> Number(x.machineId) === selectedMachineId);
                   if (!pickForShifts) return null;
                   const chartIsLiveRange = isSingleDayLiveReport(reportStart, reportEnd);
+                  const assignedIds = new Set(machineChartAssignedShifts.map((s) => s.shiftId));
+                  let reportShifts = collectAvailableShiftSummaries([pickForShifts]);
+                  if (assignedIds.size > 0) {
+                    reportShifts = reportShifts.filter((s) => assignedIds.has(s.shiftId));
+                  }
+                  let shiftOptions = mergeMachineShiftOptions(reportShifts, machineChartAssignedShifts);
+                  if (!shiftOptions.length) {
+                    shiftOptions = resolveEffectiveAssignedShifts(
+                      pickForShifts,
+                      machineChartAssignedShifts,
+                      shifts
+                    );
+                  }
                   const availableShifts = enrichShiftOptionsWithChartMetrics(
-                    mergeMachineShiftOptions(
-                      collectAvailableShiftSummaries([pickForShifts]),
-                      machineChartAssignedShifts
-                    ),
+                    shiftOptions,
                     pickForShifts,
                     chartIsLiveRange,
                     shifts,
@@ -5199,8 +5402,8 @@ const AdminPanel: React.FC = () => {
                   );
                 })()}
                 
-                {/* Uyarı kutusu başlığın yanında */}
-                {dd > 0.05 && (
+                {/* Uyarı: çalışma + duruş geçen süreyi aşıyorsa */}
+                {dataOverflowMinutes > 5 && (
                   <div style={{
                     background: '#fff0f0',
                     border: '1px solid #ef4444',
@@ -5212,7 +5415,7 @@ const AdminPanel: React.FC = () => {
                     marginLeft: 16,
                     boxShadow: '0 2px 8px 0 rgba(239,68,68,0.08)'
                   }}>
-                    ⚠️ Kayıtlı duruş süresi çalışma süresinden fazla. Lütfen verileri kontrol edin.
+                    ⚠️ Süre tutarsızlığı (+{dataOverflowMinutes} dk): net çalışma + net duruş + planlı mola geçen süreyi aşıyor. PLC/session kayıtlarını kontrol edin.
                   </div>
                 )}
               </div>
@@ -5249,10 +5452,14 @@ const AdminPanel: React.FC = () => {
                 };
                 // --- TÜM DİLİMLER breakdownDetails ÜZERİNDEN ---
                 // Tüm breakdownDetails'ı topla ve kategorilere ayır
-                const sumByReason = (label:string) => {
-                  const allBreakdown = shiftFiltered
-                    ? shiftFiltered.breakdownDetails
-                    : list.flatMap((r:any) => (r.breakdownDetails || r.BreakdownDetails || []));
+                const sumByReason = (label:string, useNet = false) => {
+                  const allBreakdown = useNet
+                    ? (shiftFiltered
+                      ? (shiftFiltered.netBreakdownDetails || [])
+                      : list.flatMap((r:any) => (r.netBreakdownDetails || r.NetBreakdownDetails || [])))
+                    : (shiftFiltered
+                      ? shiftFiltered.breakdownDetails
+                      : list.flatMap((r:any) => (r.breakdownDetails || r.BreakdownDetails || [])));
                   const normLabel = norm(label);
                   return allBreakdown
                     .filter((d:any) => norm(d.reason||d.Reason) === normLabel)
@@ -5263,33 +5470,18 @@ const AdminPanel: React.FC = () => {
                 let operatorBreakHours = sumByReason('Operatör Molası');
                 let uretimPlaniDegisikligiHours = sumByReason('Üretim Planı Değişikliği');
                 let urunDegisimiHours = sumByReason('Ürün Değişimi');
-                let elyafSarmaHours = sumByReason('Elyaf Sorma');
+                let elyafSarmaHours = sumByReason('Elyaf Sarma');
                 let tikanmaHours = sumByReason('Tıkanma');
                 let tanimsizHours = sumByReason('Tanımsız Duruş');
+                const netArizaHours = sumByReason('Makine Arızası', true);
+                const netIplikHours = sumByReason('İplik Değişimi', true);
+                const netOperatorBreakHours = sumByReason('Operatör Molası', true);
+                const netUretimPlaniDegisikligiHours = sumByReason('Üretim Planı Değişikliği', true);
+                const netUrunDegisimiHours = sumByReason('Ürün Değişimi', true);
+                const netElyafSarmaHours = sumByReason('Elyaf Sarma', true);
+                const netTikanmaHours = sumByReason('Tıkanma', true);
+                const netTanimsizHours = sumByReason('Tanımsız Duruş', true);
 
-                if (shiftFiltered) {
-                  const scaled = scaleBreakdownHoursMap(
-                    {
-                      ariza: arizaHours,
-                      iplik: iplikHours,
-                      operator: operatorBreakHours,
-                      uretimPlani: uretimPlaniDegisikligiHours,
-                      urun: urunDegisimiHours,
-                      elyaf: elyafSarmaHours,
-                      tikanma: tikanmaHours,
-                      tanimsiz: tanimsizHours,
-                    },
-                    Math.max(0, shiftFiltered.breakdownHours)
-                  );
-                  arizaHours = scaled.ariza ?? arizaHours;
-                  iplikHours = scaled.iplik ?? iplikHours;
-                  operatorBreakHours = scaled.operator ?? operatorBreakHours;
-                  uretimPlaniDegisikligiHours = scaled.uretimPlani ?? uretimPlaniDegisikligiHours;
-                  urunDegisimiHours = scaled.urun ?? urunDegisimiHours;
-                  elyafSarmaHours = scaled.elyaf ?? elyafSarmaHours;
-                  tikanmaHours = scaled.tikanma ?? tikanmaHours;
-                  tanimsizHours = scaled.tanimsiz ?? tanimsizHours;
-                }
                 const avgEffPercent = list.length ? (list.reduce((a:number,c:any)=> a + Number(c.efficiencyPercent||0), 0) / list.length) : 0;
                 // Use backend values only for averages
                 let totalShiftHours = avg(list.map((r:any)=> Number(r.totalShiftHours || r.TotalShiftHours || 0)));
@@ -5338,15 +5530,24 @@ const AdminPanel: React.FC = () => {
                 const referenceHours = elapsedShiftHours;
                 const operatingMinutes = Math.max(0, Math.round(grossOperatingHours * 60));
                 const referenceMinutes = Math.max(0, Math.round(referenceHours * 60));
+                const backendEfficiencyPercent = pick
+                  ? Number(pick.currentEfficiencyPercent ?? pick.CurrentEfficiencyPercent ?? pick.efficiencyPercent ?? pick.EfficiencyPercent ?? 0)
+                  : avgEffPercent;
+                const netWorkingHours = shiftFiltered
+                  ? shiftFiltered.workingHours
+                  : avg(list.map((r:any) => Number(r.effectiveHours ?? r.EffectiveHours ?? 0)));
+                const netAvailableHours = shiftFiltered
+                  ? shiftFiltered.availableHours
+                  : avg(list.map((r:any) => Number(r.availableHours ?? r.AvailableHours ?? 0)));
                 const chartTimeEfficiencyPercent = shiftFiltered
                   ? shiftFiltered.efficiency
-                  : referenceHours > 0
-                    ? (grossOperatingHours / referenceHours) * 100
-                    : 0;
+                  : netAvailableHours > 0 && netWorkingHours > 0
+                    ? (netWorkingHours / netAvailableHours) * 100
+                    : backendEfficiencyPercent;
 
                 const cappedBreakdownHours = shiftFiltered
                   ? Math.max(0, shiftFiltered.breakdownHours)
-                  : breakdownTotal;
+                  : avg(list.map((r:any) => Number(r.breakdownHours ?? r.BreakdownHours ?? 0)));
                 const rawDowntimeHours = cappedBreakdownHours + makineBaslatilmadiHours;
                 const toplamDurus = rawDowntimeHours;
 
@@ -5370,10 +5571,6 @@ const AdminPanel: React.FC = () => {
                 const size = 240;
                 const stroke = 22;
                 const radius = (size - stroke) / 2;
-                const calloutPadding = 112;
-                const svgSize = size + calloutPadding * 2;
-                const chartCx = svgSize / 2;
-                const chartCy = svgSize / 2;
 
                 const fmtHM = (h:number) => `${Math.max(0, Math.round(Number(h || 0) * 60))} dk`;
                 const fmtHMm = (min:number) => `${Math.max(0, Math.round(Number(min || 0)))} dk`;
@@ -5386,11 +5583,11 @@ const AdminPanel: React.FC = () => {
                   'Operatör Molası': '#2d6ec9',
                   'Üretim Planı Değişikliği': '#0a020b',
                   'Makine Başlatılmadı': '#94a3b8',
+                  'Planlı Mola': '#a78bfa',
                   'Toplam Çalışma': '#16a34a',
                   'Ürün Değişimi': '#f59e42',
                   'Elyaf Sarma': '#5e094b',
                   'Tıkanma': '#f51313',
-                  'Kayıtsız Süre': '#cbd5e1',
                 };
                 // Normalize anahtarlarla renk tablosu oluştur
                 const reasonColors: Record<string, string> = {};
@@ -5418,6 +5615,7 @@ const AdminPanel: React.FC = () => {
                   'Elyaf Sarma',
                   'Tanımsız Duruş',
                   'Makine Başlatılmadı',
+                  'Planlı Mola',
                   'Çalışma',
                 ];
                 // Diğer makineler için sadece standart sebepler
@@ -5428,6 +5626,7 @@ const AdminPanel: React.FC = () => {
                   'Operatör Molası',
                   'Tanımsız Duruş',
                   'Makine Başlatılmadı',
+                  'Planlı Mola',
                   'Çalışma',
                 ];
                 const allowedLabels = isNSC ? nscReasonLabels : stdReasonLabels;
@@ -5446,31 +5645,108 @@ const AdminPanel: React.FC = () => {
                   { color: reasonColors[norm('Makine Başlatılmadı')], label: 'Makine Başlatılmadı', rawMinutes: Math.round(makineBaslatilmadiHours * 60) },
                 ].filter(Boolean).filter((item) => allowedLabels.includes(item!.label)) as { color: string; label: string; rawMinutes: number }[];
 
-                const totalDowntimeMinutes = downtimeLegendDefs.reduce((acc, item) => acc + item.rawMinutes, 0);
-                const accountedMinutes = operatingMinutes + totalDowntimeMinutes;
-                const unaccountedMinutes = Math.max(0, referenceMinutes - accountedMinutes);
+                const netDowntimeLegendDefs = [
+                  { color: reasonColors[norm('Makine Arızası')], label: 'Makine Arızası', rawMinutes: Math.round(netArizaHours * 60), overlapMinutes: Math.max(0, Math.round((arizaHours - netArizaHours) * 60)) },
+                  { color: reasonColors[norm('İplik Değişimi')], label: 'İplik Değişimi', rawMinutes: Math.round(netIplikHours * 60), overlapMinutes: Math.max(0, Math.round((iplikHours - netIplikHours) * 60)) },
+                  { color: reasonColors[norm('Operatör Molası')], label: 'Operatör Molası', rawMinutes: Math.round(netOperatorBreakHours * 60), overlapMinutes: Math.max(0, Math.round((operatorBreakHours - netOperatorBreakHours) * 60)) },
+                  { color: reasonColors[norm('Üretim Planı Değişikliği')], label: 'Üretim Planı Değişikliği', rawMinutes: Math.round(netUretimPlaniDegisikligiHours * 60), overlapMinutes: Math.max(0, Math.round((uretimPlaniDegisikligiHours - netUretimPlaniDegisikligiHours) * 60)) },
+                  isNSC ? { color: reasonColors[norm('Ürün Değişimi')], label: 'Ürün Değişimi', rawMinutes: Math.round(netUrunDegisimiHours * 60), overlapMinutes: Math.max(0, Math.round((urunDegisimiHours - netUrunDegisimiHours) * 60)) } : null,
+                  isNSC ? { color: reasonColors[norm('Elyaf Sarma')], label: 'Elyaf Sarma', rawMinutes: Math.round(netElyafSarmaHours * 60), overlapMinutes: Math.max(0, Math.round((elyafSarmaHours - netElyafSarmaHours) * 60)) } : null,
+                  isNSC ? { color: reasonColors[norm('Tıkanma')], label: 'Tıkanma', rawMinutes: Math.round(netTikanmaHours * 60), overlapMinutes: Math.max(0, Math.round((tikanmaHours - netTikanmaHours) * 60)) } : null,
+                  { color: reasonColors[norm('Tanımsız Duruş')], label: 'Tanımsız Duruş', rawMinutes: Math.round(netTanimsizHours * 60), overlapMinutes: Math.max(0, Math.round((tanimsizHours - netTanimsizHours) * 60)) },
+                  { color: reasonColors[norm('Makine Başlatılmadı')], label: 'Makine Başlatılmadı', rawMinutes: Math.round(makineBaslatilmadiHours * 60), overlapMinutes: 0 },
+                ].filter(Boolean).filter((item) => allowedLabels.includes(item!.label)) as { color: string; label: string; rawMinutes: number; overlapMinutes: number }[];
 
-                const legendItems = [
+                const totalDowntimeMinutes = Math.max(0, Math.round(rawDowntimeHours * 60));
+                const excludedBreakMinutes = Math.max(0, Math.round(excludedBreakHours * 60));
+                const availableMinutes = Math.max(0, Math.round(netAvailableHours * 60));
+                const planliMolaDrilldownItems = excludedBreakMinutes > 0
+                  ? [{
+                      key: 'excluded',
+                      label: 'Planlı Mola',
+                      minutes: excludedBreakMinutes,
+                      note: 'duruşa dahil değil',
+                    }]
+                  : [];
+                const elapsedMinutesForGap = Math.max(0, Math.round(referenceHours * 60));
+                const idleGapMinutes = Math.max(
+                  0,
+                  elapsedMinutesForGap - operatingMinutes - totalDowntimeMinutes - excludedBreakMinutes
+                );
+                const idleGapDrilldownItems = excludedBreakMinutes === 0 && idleGapMinutes > 0
+                  ? [{
+                      key: 'idle-gap',
+                      label: 'Vardiya molası / boş süre',
+                      minutes: idleGapMinutes,
+                      note: 'duruşa dahil değil',
+                    }]
+                  : [];
+
+                const useNetPieDowntime = excludedBreakHours > 0;
+                const pieDowntimeSource = useNetPieDowntime
+                  ? netDowntimeLegendDefs.map((item) => ({
+                      color: item.color,
+                      label: item.label,
+                      rawMinutes: item.rawMinutes,
+                    }))
+                  : downtimeLegendDefs;
+
+                const pieLegendItems = [
                   {
                     color: reasonColors[norm('Toplam Çalışma')],
                     label: 'Çalışma',
                     value: operatingMinutes,
                     rawValue: operatingMinutes,
                   },
-                  ...downtimeLegendDefs.map((item) => ({
+                  ...pieDowntimeSource.map((item) => ({
                     color: item.color,
                     label: item.label,
                     value: item.rawMinutes,
                     rawValue: item.rawMinutes,
                   })),
-                  ...(unaccountedMinutes > 0 ? [{
-                    color: reasonColors[norm('Kayıtsız Süre')],
-                    label: 'Kayıtsız Süre',
-                    value: unaccountedMinutes,
-                    rawValue: unaccountedMinutes,
-                  }] : []),
                 ].filter((item) => item.value > 0 || item.label === 'Çalışma');
-                const totalPieMin = referenceMinutes > 0 ? referenceMinutes : legendItems.reduce((a, c) => a + Number(c.value || 0), 0);
+                const totalPieMin = pieLegendItems.reduce((a, c) => a + Number(c.value || 0), 0) || referenceMinutes;
+
+                let pieArcAngle = 0;
+                const pieArcs = pieLegendItems.map((item) => {
+                  const angle = totalPieMin ? (item.value / totalPieMin) * 360 : 0;
+                  const arc = { start: pieArcAngle, end: pieArcAngle + angle, color: item.color, label: item.label, value: item.value };
+                  pieArcAngle += angle;
+                  return arc;
+                });
+
+                const draftSpecs = pieArcs
+                  .filter((arc) => arc.end > arc.start && arc.value > 0)
+                  .map((arc) => {
+                    const midAngle = arc.start + (arc.end - arc.start) / 2;
+                    const box = estimateMachineChartCalloutBox(arc.label, arc.value);
+                    return {
+                      side: getCalloutQuadrant(midAngle),
+                      midAngle,
+                      value: arc.value,
+                      boxWidth: box.boxWidth,
+                      boxHeight: box.boxHeight,
+                    } as Pick<MachineChartCalloutSpec, 'side' | 'midAngle' | 'value' | 'boxWidth' | 'boxHeight'>;
+                  });
+                rebalanceCalloutSides(draftSpecs as MachineChartCalloutSpec[], 4);
+                const calloutPad = estimateRequiredCalloutPadding(
+                  draftSpecs as MachineChartCalloutSpec[],
+                  radius,
+                  stroke,
+                  size
+                );
+                const svgWidth = calloutPad.left + size + calloutPad.right;
+                const svgHeight = calloutPad.top + size + calloutPad.bottom;
+                const chartCx = calloutPad.left + size / 2;
+                const chartCy = calloutPad.top + size / 2;
+                const pieCallouts = buildMachineChartCallouts(
+                  pieArcs,
+                  chartCx,
+                  chartCy,
+                  radius,
+                  stroke,
+                  totalPieMin
+                );
 
                 const vardiyaVerimliligi = chartTimeEfficiencyPercent;
                 const gosterilecekVerimlilik = chartTimeEfficiencyPercent;
@@ -5481,7 +5757,8 @@ const AdminPanel: React.FC = () => {
                     : 'Vardiya Verimliliği';
                 const effectiveAssignedCount = resolveEffectiveAssignedShifts(
                   pick || list[0] || {},
-                  machineChartAssignedShifts
+                  machineChartAssignedShifts,
+                  shifts
                 ).length;
                 const multiDayReport = isMultiDayReport(reportStart, reportEnd);
                 const chartCenterSubtitle = shiftFiltered
@@ -5495,14 +5772,27 @@ const AdminPanel: React.FC = () => {
                   : isLiveRange
                     ? 'Aktif vardiya'
                     : 'Rapor ortalaması';
-                const downtimeDrilldownItems = legendItems.filter((item:any) => item.label !== 'Çalışma' && Number(item.value || 0) > 0);
+                const netBreakdownSource = shiftFiltered
+                  ? (shiftFiltered.netBreakdownDetails || [])
+                  : list.flatMap((r:any) => (r.netBreakdownDetails || r.NetBreakdownDetails || []));
+                const hasNetBreakdownData = netBreakdownSource.length > 0;
+                const downtimeDrilldownItems = (hasNetBreakdownData
+                  ? netDowntimeLegendDefs
+                  : downtimeLegendDefs.map((item) => ({ ...item, overlapMinutes: 0 }))
+                ).filter((item) => item.rawMinutes > 0);
+                const hasDowntimeCardContent = downtimeDrilldownItems.length > 0
+                  || planliMolaDrilldownItems.length > 0
+                  || idleGapDrilldownItems.length > 0;
+                const chartPieSubtitle = !useNetPieDowntime && downtimeLegendDefs.some((item) => item.rawMinutes > 0)
+                  ? `${chartCenterSubtitle} · Pasta brüt`
+                  : chartCenterSubtitle;
 
                 return (
                   <div className="machine-efficiency-layout">
 
                     {/* Pie chart ve legend sol tarafta */}
                     <div className="machine-efficiency-chart">
-                      <svg width={svgSize} height={svgSize} viewBox={`0 0 ${svgSize} ${svgSize}`} className="machine-efficiency-chart-svg">
+                      <svg width={svgWidth} height={svgHeight} viewBox={`0 0 ${svgWidth} ${svgHeight}`} className="machine-efficiency-chart-svg">
                         <circle cx={chartCx} cy={chartCy} r={radius} stroke="#e5e7eb" strokeWidth={stroke} fill="none" />
                         {(() => {
                           const createArc = (startAngle: number, endAngle: number, color: string, label: string, value: number) => {
@@ -5527,13 +5817,37 @@ const AdminPanel: React.FC = () => {
                           const renderCalloutShape = (spec: MachineChartCalloutSpec) => {
                             const bounds = getCalloutBounds(spec);
                             const boxY = spec.labelY - spec.boxHeight / 2;
-                            const connectorX = spec.isRight ? bounds.left : bounds.right;
-                            const linePoints = [
-                              `${spec.arcPoint.x},${spec.arcPoint.y}`,
-                              `${spec.spineX},${spec.arcPoint.y}`,
-                              `${spec.spineX},${spec.labelY}`,
-                              `${connectorX},${spec.labelY}`,
-                            ].join(' ');
+                            let linePoints = '';
+
+                            if (spec.side === 'right') {
+                              linePoints = [
+                                `${spec.arcPoint.x},${spec.arcPoint.y}`,
+                                `${spec.spineX},${spec.arcPoint.y}`,
+                                `${spec.spineX},${spec.labelY}`,
+                                `${bounds.left},${spec.labelY}`,
+                              ].join(' ');
+                            } else if (spec.side === 'left') {
+                              linePoints = [
+                                `${spec.arcPoint.x},${spec.arcPoint.y}`,
+                                `${spec.spineX},${spec.arcPoint.y}`,
+                                `${spec.spineX},${spec.labelY}`,
+                                `${bounds.right},${spec.labelY}`,
+                              ].join(' ');
+                            } else if (spec.side === 'top') {
+                              linePoints = [
+                                `${spec.arcPoint.x},${spec.arcPoint.y}`,
+                                `${spec.arcPoint.x},${spec.spineY}`,
+                                `${spec.labelX},${spec.spineY}`,
+                                `${spec.labelX},${bounds.bottom}`,
+                              ].join(' ');
+                            } else {
+                              linePoints = [
+                                `${spec.arcPoint.x},${spec.arcPoint.y}`,
+                                `${spec.arcPoint.x},${spec.spineY}`,
+                                `${spec.labelX},${spec.spineY}`,
+                                `${spec.labelX},${bounds.top}`,
+                              ].join(' ');
+                            }
 
                             return (
                               <g key={`callout-shape-${spec.label}-${spec.startAngle}`} className="machine-efficiency-callout">
@@ -5558,10 +5872,10 @@ const AdminPanel: React.FC = () => {
                           };
 
                           const renderCalloutLabel = (spec: MachineChartCalloutSpec, index: number) => {
-                            const textAnchor = spec.isRight ? 'start' : 'end';
-                            const textX = spec.labelX + (spec.isRight ? 6 : -6);
-                            const boxX = spec.isRight ? textX - 4 : textX - spec.boxWidth + 4;
-                            const boxY = spec.labelY - spec.boxHeight / 2;
+                            const bounds = getCalloutBounds(spec);
+                            const textX = bounds.left + 7;
+                            const boxX = bounds.left;
+                            const boxY = bounds.top;
                             const clipId = `machine-callout-clip-${index}`;
 
                             return (
@@ -5574,7 +5888,7 @@ const AdminPanel: React.FC = () => {
                                 <text
                                   x={textX}
                                   y={spec.labelY}
-                                  textAnchor={textAnchor}
+                                  textAnchor="start"
                                   dominantBaseline="middle"
                                   className="machine-efficiency-callout-label"
                                   clipPath={`url(#${clipId})`}
@@ -5592,33 +5906,20 @@ const AdminPanel: React.FC = () => {
                             return <circle cx={chartCx} cy={chartCy} r={radius} stroke="#e5e7eb" strokeWidth={stroke} fill="none" />;
                           }
 
-                          let currentAngle = 0;
-                          const arcs = legendItems.map((item) => {
-                            const angle = totalPieMin ? (item.value / totalPieMin) * 360 : 0;
-                            const arc = { start: currentAngle, end: currentAngle + angle, color: item.color, label: item.label, value: item.value };
-                            currentAngle += angle;
-                            return arc;
-                          });
-
-                          const callouts = buildMachineChartCallouts(
-                            arcs,
-                            chartCx,
-                            chartCy,
-                            radius,
-                            stroke,
-                            totalPieMin,
-                            svgSize,
-                            calloutPadding
-                          );
-
                           return (
                             <>
-                              {arcs.map((arc) => createArc(arc.start, arc.end, arc.color, arc.label, arc.value))}
-                              {callouts.map((spec) => renderCalloutShape(spec))}
-                              {callouts.map((spec, index) => renderCalloutLabel(spec, index))}
+                              {pieArcs.map((arc) => createArc(arc.start, arc.end, arc.color, arc.label, arc.value))}
+                              {[...pieCallouts]
+                                .sort((a, b) => {
+                                  const order: Record<CalloutSide, number> = { right: 0, left: 1, top: 2, bottom: 3 };
+                                  return order[a.side] - order[b.side];
+                                })
+                                .map((spec) => renderCalloutShape(spec))}
+                              {pieCallouts.map((spec, index) => renderCalloutLabel(spec, index))}
                             </>
                           );
                         })()}
+                        <circle cx={chartCx} cy={chartCy} r={Math.max(0, radius - stroke / 2)} fill="#ffffff" />
                         <foreignObject
                           x={chartCx - (size - stroke * 2) / 2}
                           y={chartCy - 40}
@@ -5630,7 +5931,7 @@ const AdminPanel: React.FC = () => {
                               %{gosterilecekVerimlilik.toFixed(1)}
                             </div>
                             <div className="machine-efficiency-chart-title">{chartCenterTitle}</div>
-                            <div className="machine-efficiency-chart-subtitle">{chartCenterSubtitle}</div>
+                            <div className="machine-efficiency-chart-subtitle">{chartPieSubtitle}</div>
                           </div>
                         </foreignObject>
                       </svg>
@@ -5656,6 +5957,33 @@ const AdminPanel: React.FC = () => {
                     
                     
                     <div className="machine-efficiency-stats">
+                      {pick && (() => {
+                        const isRunningNow = Boolean(pick.isRunning ?? pick.IsRunning);
+                        const liveLabel = (pick.liveStatusLabel ?? pick.LiveStatusLabel ?? (isRunningNow ? 'Çalışıyor' : 'Duruyor')) as string;
+                        const sinceRaw = pick.liveStatusSince ?? pick.LiveStatusSince;
+                        const sinceText = sinceRaw
+                          ? new Date(sinceRaw).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })
+                          : null;
+                        const durationMin = sinceRaw
+                          ? Math.max(0, Math.round((nowTick - new Date(sinceRaw).getTime()) / 60000))
+                          : null;
+                        return (
+                          <div className={`machine-live-status ${isRunningNow ? 'machine-live-status--running' : 'machine-live-status--stopped'}`}>
+                            <span className="machine-live-status-dot" aria-hidden="true" />
+                            <div className="machine-live-status-text">
+                              <strong>{isRunningNow ? 'Çalışıyor' : 'Duruyor'}</strong>
+                              {!isRunningNow && liveLabel && liveLabel !== 'Duruyor' && (
+                                <span className="machine-live-status-detail"> — {liveLabel}</span>
+                              )}
+                              {sinceText && durationMin != null && (
+                                <span className="machine-live-status-since">
+                                  {' '}({sinceText}&apos;den beri, {durationMin} dk)
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })()}
                       {isLiveRange && currentShiftName && (
                         <div style={{ display:'flex', alignItems:'center', gap:'8px' }}>
                           <span style={{ fontSize: '18px', color:'#7c3aed' }}>&rarr;</span>
@@ -5672,6 +6000,15 @@ const AdminPanel: React.FC = () => {
                         </span>
                       </div>
                       <div style={{ height: '3px', background: '#cbd5e1', borderRadius: 999, margin: '2px 0 6px 0' }}></div>
+                      {excludedBreakHours > 0 && (
+                        <div style={{ display:'flex', alignItems:'center', gap:'8px' }}>
+                          <span title="Verimlilik paydası: geçen süre − mola dahil değil planlı molalar" style={{ width:16, height:16, background:'#6366f1', display:'inline-block', borderRadius:3, cursor:'help' }}></span>
+                          <span style={{ fontSize: '18px', color:'#6366f1' }}>&rarr;</span>
+                          <span style={{ fontSize: '14px', fontWeight: '600' }}>
+                            Kullanılabilir Süre (dk): <strong>{fmtHMm(availableMinutes)}</strong>
+                          </span>
+                        </div>
+                      )}
                       <div style={{ display:'flex', alignItems:'center', gap:'8px' }}>
                         <span title="MachineSession kayıtlarının toplam süresi" style={{ width:16, height:16, background:'#16a34a', display:'inline-block', borderRadius:3, cursor:'help' }}></span>
                         <span style={{ fontSize: '18px', color:'#16a34a' }}>&rarr;</span>
@@ -5696,24 +6033,56 @@ const AdminPanel: React.FC = () => {
                           fontWeight:700
                         }}
                       >
-                        <span title="Toplam Duruş" style={{ width:16, height:16, background:'#ef4444', display:'inline-block', borderRadius:3, cursor:'help' }}></span>
+                        <span title="Net plansız duruş toplamı (verimlilik için)" style={{ width:16, height:16, background:'#ef4444', display:'inline-block', borderRadius:3, cursor:'help' }}></span>
                         <span style={{ fontSize: '18px', color:'#ef4444' }}>&rarr;</span>
                         <span style={{ fontSize: '14px', color:'#7f1d1d' }}>Toplam Duruş: <strong style={{ color:'#991b1b' }}>{fmtHMm(totalDowntimeMinutes)}</strong> {showDowntimeDrilldown ? '▲' : '▼'}</span>
                       </button>
-                      {showDowntimeDrilldown && (
-                        <div style={{ display:'grid', gap:'6px', marginTop:'4px', padding:'8px', background:'#fff', border:'2px solid #e5e7eb', borderRadius:10 }}>
-                          {downtimeDrilldownItems.length === 0 && (
-                            <div style={{ fontSize:'13px', color:'#64748b' }}>Duruş detayı yok</div>
-                          )} 
-                          {downtimeDrilldownItems.map((item:any, i:number) => {
-                            const displayMinutes = Number(item.value ?? 0);
-                            return (
-                              <div key={i} style={{ display:'flex', alignItems:'center', gap:'8px' }}>
-                                <span title={item.label} style={{ width:12, height:12, background:item.color, display:'inline-block', borderRadius:3, cursor:'help' }}></span>
-                                <span style={{ fontSize:'13px' }}>{item.label}: <strong>{fmtHMm(displayMinutes)}</strong></span>
-                              </div>
-                            ); 
-                          })}
+                      {showDowntimeDrilldown && hasDowntimeCardContent && (
+                        <div className="machine-downtime-card">
+                          {downtimeDrilldownItems.length > 0 && (
+                            <div className="machine-downtime-card-section">
+                              <div className="machine-downtime-card-title">Plansız duruşlar (net)</div>
+                              {downtimeDrilldownItems.map((item, i:number) => (
+                                <div key={i} className="machine-downtime-card-row">
+                                  <span title={item.label} className="machine-downtime-card-swatch" style={{ background: item.color }}></span>
+                                  <span className="machine-downtime-card-label">
+                                    {item.label}: <strong>{fmtHMm(item.rawMinutes)}</strong>
+                                    {item.overlapMinutes > 0 && (
+                                      <span className="machine-downtime-card-note">({item.overlapMinutes} dk planlı mola ile çakıştı, duruştan düşüldü)</span>
+                                    )}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                          {planliMolaDrilldownItems.length > 0 && (
+                            <div className={`machine-downtime-card-section${downtimeDrilldownItems.length > 0 ? ' machine-downtime-card-section--divider' : ''}`}>
+                              <div className="machine-downtime-card-title">Planlı mola</div>
+                              {planliMolaDrilldownItems.map((item) => (
+                                <div key={item.key} className="machine-downtime-card-row">
+                                  <span title={item.label} className="machine-downtime-card-swatch" style={{ background: reasonColors[norm('Planlı Mola')] }}></span>
+                                  <span className="machine-downtime-card-label">
+                                    {item.label}: <strong>{fmtHMm(item.minutes)}</strong>
+                                    <span className="machine-downtime-card-note">({item.note})</span>
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                          {idleGapDrilldownItems.length > 0 && (
+                            <div className={`machine-downtime-card-section${(downtimeDrilldownItems.length > 0 || planliMolaDrilldownItems.length > 0) ? ' machine-downtime-card-section--divider' : ''}`}>
+                              <div className="machine-downtime-card-title">Kayıtsız süre</div>
+                              {idleGapDrilldownItems.map((item) => (
+                                <div key={item.key} className="machine-downtime-card-row">
+                                  <span title={item.label} className="machine-downtime-card-swatch" style={{ background: '#cbd5e1' }}></span>
+                                  <span className="machine-downtime-card-label">
+                                    {item.label}: <strong>{fmtHMm(item.minutes)}</strong>
+                                    <span className="machine-downtime-card-note">({item.note})</span>
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       )}
                       {/* {totalShiftHours <= 0 && (

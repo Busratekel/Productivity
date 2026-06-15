@@ -1061,23 +1061,20 @@ body {
 
 .machine-efficiency-layout {
   position: relative;
-  display: flex;
-  align-items: flex-start;
-  justify-content: flex-end;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(280px, 380px);
+  align-items: start;
+  gap: 16px;
   width: 100%;
   min-height: 460px;
-  padding: 20px 8px 20px 8px;
+  padding: 20px;
 }
 
 .machine-efficiency-chart {
-  position: absolute;
-  top: 20px;
-  left: 35%;
-  transform: translateX(-50%);
   display: flex;
-  flex-direction: column;
   justify-content: center;
   align-items: center;
+  width: 100%;
   overflow: visible;
 }
 
@@ -1145,13 +1142,161 @@ body {
   color: #94a3b8;
 }
 
+.machine-efficiency-pie-legend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px 14px;
+  max-width: 420px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+}
+
+.machine-efficiency-pie-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #334155;
+  white-space: nowrap;
+}
+
+.machine-efficiency-pie-legend-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.machine-efficiency-pie-legend-text strong {
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.machine-downtime-card {
+  display: grid;
+  gap: 10px;
+  margin-top: 4px;
+  padding: 10px 12px;
+  background: #fff;
+  border: 2px solid #e5e7eb;
+  border-radius: 10px;
+}
+
+.machine-downtime-card-section {
+  display: grid;
+  gap: 6px;
+}
+
+.machine-downtime-card-section--divider {
+  padding-top: 10px;
+  border-top: 1px solid #e5e7eb;
+}
+
+.machine-downtime-card-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #64748b;
+}
+
+.machine-downtime-card-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.machine-downtime-card-swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.machine-downtime-card-label {
+  font-size: 13px;
+  color: #334155;
+}
+
+.machine-downtime-card-note {
+  margin-left: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #7c3aed;
+}
+
+.machine-live-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  margin-bottom: 4px;
+}
+
+.machine-live-status--running {
+  border-color: #86efac;
+  background: #f0fdf4;
+}
+
+.machine-live-status--stopped {
+  border-color: #fecaca;
+  background: #fef2f2;
+}
+
+.machine-live-status-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.8);
+}
+
+.machine-live-status--running .machine-live-status-dot {
+  background: #16a34a;
+  animation: machine-live-pulse 1.8s ease-in-out infinite;
+}
+
+.machine-live-status--stopped .machine-live-status-dot {
+  background: #ef4444;
+}
+
+.machine-live-status-text {
+  font-size: 14px;
+  font-weight: 600;
+  color: #1e293b;
+  line-height: 1.35;
+}
+
+.machine-live-status-detail {
+  font-weight: 500;
+  color: #64748b;
+}
+
+.machine-live-status-since {
+  font-weight: 500;
+  color: #64748b;
+  font-size: 13px;
+}
+
+@keyframes machine-live-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
 .machine-efficiency-stats {
   display: grid;
   gap: 8px;
   min-width: 280px;
   max-width: 380px;
   width: 100%;
-  margin-right: 20px;
+  justify-self: end;
 }
 
 .machine-downtime-toggle {

@@ -99,28 +99,14 @@ namespace ProductivityAPI.Services
         public static List<Shift> OrderShiftsByStart(IEnumerable<Shift> shifts)
             => shifts.OrderBy(s => s.StartTime).ThenBy(s => s.Id).ToList();
 
-        // Makineye özel atama yoksa IsDefault=true olan vardiya; yoksa en erken başlayan aktif vardiya
+        // Makineye özel atama yoksa yalnızca IsDefault=true işaretli vardiya kullanılır.
         public static Shift? ResolveDefaultShift(IEnumerable<Shift> candidates, DateTime day)
         {
-            var valid = candidates
-                .Where(s => s.IsActive && s.StartDate.Date <= day.Date && s.EndDate.Date >= day.Date)
-                .ToList();
-            if (valid.Count == 0)
-            {
-                return null;
-            }
-
-            var markedDefault = valid
-                .Where(s => s.IsDefault)
+            return candidates
+                .Where(s => s.IsActive && s.IsDefault && s.StartDate.Date <= day.Date && s.EndDate.Date >= day.Date)
                 .OrderBy(s => s.StartTime)
                 .ThenBy(s => s.Id)
                 .FirstOrDefault();
-            if (markedDefault != null)
-            {
-                return markedDefault;
-            }
-
-            return OrderShiftsByStart(valid).FirstOrDefault();
         }
 
         public static bool IsInShift(DateTime now, Shift? activeShift)
