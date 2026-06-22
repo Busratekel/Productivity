@@ -167,7 +167,7 @@ namespace ProductivityAPI.Controllers
                 "Üretim Planı Değişikliği" => MachineEventType.UretimPlaniDegisikligi,
                 "Tanımsız Duruş" => MachineEventType.Tanımsız,
                 "Makine durdu" => MachineEventType.Tanımsız,
-                "Ürün Değişimi" => MachineEventType.UretimPlaniDegisikligi,
+                "Ürün Değişimi" => MachineEventType.UrunDegisimi,
                 "Tıkanma" => MachineEventType.Tikanma,
                 "Elyaf Sarma" => MachineEventType.ElyafSarma,
                 _ => MachineEventType.Tanımsız // Varsayılan olarak Tanımsız ata
