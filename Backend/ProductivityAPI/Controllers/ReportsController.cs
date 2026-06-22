@@ -360,10 +360,9 @@ namespace ProductivityAPI.Controllers
                 metrics.MakineBaslatilmadiHours = Math.Min(metrics.MakineBaslatilmadiHours, metrics.ShiftHours);
             }
 
-            // Verimlilik = çalışma süresi / kullanılabilir süre
-            // Kullanılabilir = vardiya penceresi − planlı çalışılmayan molalar
-            // Çalışma = brüt çalışma − plansız duruşlar (planlı molalar paydayı düşer, payı değil)
-            metrics.WorkingHours = Math.Max(0, metrics.OperatingHours - metrics.BreakdownHours - metrics.MakineBaslatilmadiHours);
+            // Verimlilik = net çalışma / kullanılabilir süre
+            // Net çalışma = brüt çalışma − plansız duruşlar (makine başlatılmadı ayrı dilim, brütten düşülmez)
+            metrics.WorkingHours = Math.Max(0, metrics.OperatingHours - metrics.BreakdownHours);
             metrics.AvailableHours = Math.Max(0, metrics.ShiftHours - metrics.PlannedNonWorkingBreakHours);
             metrics.EffectiveHours = metrics.WorkingHours;
             metrics.EfficiencyPercent = CalculateMachineEfficiencyPercent(
@@ -1793,7 +1792,6 @@ namespace ProductivityAPI.Controllers
                     reportNow,
                     operatingHours,
                     breakdownHours);
-                Console.WriteLine($" MachineId={m.Id}, Makine Başlatılmadı Süresi: {makineBaslatilmadiHours:F2} saat");
                 // Makine Başlatılmadı dilimini sadece MachineSessions üzerinden breakdownDetails'a ekle (ekstra süre zaten yukarıda eklendi)
                 if (makineBaslatilmadiHours > 0)
                 {
@@ -1927,10 +1925,10 @@ namespace ProductivityAPI.Controllers
                     ? Math.Round((double)actualProduction / targetProduction * 100.0, 1)
                     : 0.0;
                 
-                // Verimlilik = çalışma süresi / kullanılabilir süre
-                // Çalışma: brüt çalışma − plansız duruşlar (arıza, makine başlatılmadı vb.)
+                // Verimlilik = net çalışma / kullanılabilir süre
+                // Net çalışma = brüt çalışma − plansız duruşlar (makine başlatılmadı ayrı dilim)
                 // Kullanılabilir: referans süre − "mola dahil değil" planlı molalar
-                var workingHours = Math.Max(0, operatingHours - breakdownHours - makineBaslatilmadiHours);
+                var workingHours = Math.Max(0, operatingHours - breakdownHours);
                 var currentAvailableHours = Math.Max(0, elapsedCapHours - machineExcludedBreakHours);
                 var fullPlannedNonWorkingBreakHours = CalculateMachineBreakHoursForRange(
                     m.Id,

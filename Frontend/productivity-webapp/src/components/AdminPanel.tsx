@@ -2666,12 +2666,12 @@ const AdminPanel: React.FC = () => {
               <thead>
                 <tr>
                   <th>Makine</th>
-                  <th>Vardiya Süresi (dk)</th>
+                  <th>Geçen / Vardiya (dk)</th>
                   <th>Makine Başlatılmadı</th>
                   <th>Hedef Üretim</th>
                   <th>Gerçek Üretim</th>
-                  <th>Çalışma Dakikası</th>
-                  <th>Duruş Dakikası</th>
+                  <th>Net Çalışma (dk)</th>
+                  <th>Toplam Duruş (dk)</th>
                   <th>Toplam Çalışan</th>
                   <th>Aktif Çalışan</th>
                   <th>Kapasite Kullanımı %</th>
@@ -2680,37 +2680,34 @@ const AdminPanel: React.FC = () => {
               </thead>
               <tbody>
                 {machineReport.map((r:any, idx:number) => {
-                  {r.makineBaslatilmadiHours > (2/60) && (
-                    <div style={{
-                      background:'#fee2e2',
-                      color:'#b91c1c',
-                      padding:'12px',
-                      borderRadius:'8px',
-                      fontWeight:'bold',
-                      marginBottom:'16px',
-                      fontSize:'16px',
-                      boxShadow:'0 2px 8px rgba(185,28,28,0.08)'
-                    }}>
-                      {`⚠️ ${r.machineName} veya ${r.activeEmployees} bağlı olduğu makinede 60 dakikadan uzun süredir başlatılmadı! Lütfen kontrol edin.`}
-                    </div>
-                  )}
-                  const shiftHours = Number(r.totalShiftHours || 0);
+                  const reportRangeEnd = new Date(reportEnd.includes('T') ? reportEnd : `${reportEnd}T23:59:59`);
+                  const reportRangeStart = new Date(reportStart.includes('T') ? reportStart : `${reportStart}T00:00:00`);
+                  const isOngoingReport = reportRangeEnd >= new Date(nowTick) && reportRangeStart <= new Date(nowTick);
+                  const shiftHours = isOngoingReport
+                    ? Number(r.elapsedShiftHours ?? r.ElapsedShiftHours ?? r.totalShiftHours ?? r.TotalShiftHours ?? 0)
+                    : Number(r.totalShiftHours ?? r.TotalShiftHours ?? 0);
                   const capacityPercent = Number(r.capacityUtilizationPercent ?? (r.targetProduction > 0 ? (r.actualProduction / r.targetProduction) * 100 : 0));
-                  const operatingHours = Number(r.operatingHours || r.OperatingHours || 0);
-                  const chartEfficiencyPercent = Number(r.currentEfficiencyPercent ?? r.efficiencyPercent ?? 0);
-           
+                  const effectiveHours = Number(r.effectiveHours ?? r.EffectiveHours ?? 0);
+                  const availableHours = Number(r.availableHours ?? r.AvailableHours ?? 0);
+                  const breakdownHours = Number(r.breakdownHours ?? r.BreakdownHours ?? 0);
+                  const makineBaslatilmadiHours = Number(r.makineBaslatilmadiHours ?? r.MakineBaslatilmadiHours ?? 0);
+                  const totalDowntimeHours = breakdownHours + makineBaslatilmadiHours;
+                  const efficiencyPercent = availableHours > 0 && effectiveHours > 0
+                    ? (effectiveHours / availableHours) * 100
+                    : Number(r.currentEfficiencyPercent ?? r.CurrentEfficiencyPercent ?? r.efficiencyPercent ?? r.EfficiencyPercent ?? 0);
+
                   const cells = [
                     <td key="n">{r.machineName}</td>,
                     <td key="sh">{shiftHours > 0 ? formatHoursAsMinutes(shiftHours) : '-'}</td>,
-                    <td key="mb">{r.makineBaslatilmadiHours ? formatHoursAsMinutes(r.makineBaslatilmadiHours) : '-'}</td>,
+                    <td key="mb">{makineBaslatilmadiHours > 0 ? formatHoursAsMinutes(makineBaslatilmadiHours) : '-'}</td>,
                     <td key="tp">{r.targetProduction}</td>,
                     <td key="ap">{r.actualProduction}</td>,
-                    <td key="op">{formatHoursAsMinutes(operatingHours)}</td>,
-                    <td key="bd">{formatHoursAsMinutes(r.breakdownHours)}</td>,
+                    <td key="op">{formatHoursAsMinutes(effectiveHours)}</td>,
+                    <td key="bd">{formatHoursAsMinutes(totalDowntimeHours)}</td>,
                     <td key="de">{r.distinctEmployees}</td>,
                     <td key="ae">{r.activeEmployees || 0}</td>,
                     <td key="cap">{r.targetProduction > 0 ? `${capacityPercent.toFixed(1)}%` : '-'}</td>,
-                    <td key="ef">{chartEfficiencyPercent.toFixed(1)}%</td>
+                    <td key="ef">{efficiencyPercent.toFixed(1)}%</td>
                   ];
                   return <tr key={idx}>{cells}</tr>;
                 })}
