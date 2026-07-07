@@ -89,38 +89,45 @@ if (serveSpa)
 
 using (var scope = app.Services.CreateScope())
 {
-    var db = scope.ServiceProvider.GetRequiredService<ProductivityDbContext>();
-    var revisionService = scope.ServiceProvider.GetRequiredService<ShiftRevisionService>();
-    await revisionService.EnsureInitialRevisionsAsync();
-
-    if (!await db.Shifts.AnyAsync(s => s.IsDefault))
+    try
     {
-        var firstActive = await db.Shifts
-            .Where(s => s.IsActive)
-            .OrderBy(s => s.StartTime)
-            .ThenBy(s => s.Id)
-            .FirstOrDefaultAsync();
-        if (firstActive != null)
+        var db = scope.ServiceProvider.GetRequiredService<ProductivityDbContext>();
+        var revisionService = scope.ServiceProvider.GetRequiredService<ShiftRevisionService>();
+        await revisionService.EnsureInitialRevisionsAsync();
+
+        if (!await db.Shifts.AnyAsync(s => s.IsDefault))
         {
-            firstActive.IsDefault = true;
+            var firstActive = await db.Shifts
+                .Where(s => s.IsActive)
+                .OrderBy(s => s.StartTime)
+                .ThenBy(s => s.Id)
+                .FirstOrDefaultAsync();
+            if (firstActive != null)
+            {
+                firstActive.IsDefault = true;
+                await db.SaveChangesAsync();
+            }
+        }
+
+        var bootstrapUser = builder.Configuration["AdminBootstrap:Username"];
+        var bootstrapPassword = builder.Configuration["AdminBootstrap:Password"];
+        if (!await db.AdminUsers.AnyAsync()
+            && !string.IsNullOrWhiteSpace(bootstrapUser)
+            && !string.IsNullOrWhiteSpace(bootstrapPassword))
+        {
+            db.AdminUsers.Add(new AdminUser
+            {
+                Username = bootstrapUser.Trim(),
+                Password = bootstrapPassword,
+                IsActive = true,
+                CreatedAt = DateTime.Now
+            });
             await db.SaveChangesAsync();
         }
     }
-
-    var bootstrapUser = builder.Configuration["AdminBootstrap:Username"];
-    var bootstrapPassword = builder.Configuration["AdminBootstrap:Password"];
-    if (!await db.AdminUsers.AnyAsync()
-        && !string.IsNullOrWhiteSpace(bootstrapUser)
-        && !string.IsNullOrWhiteSpace(bootstrapPassword))
+    catch (Exception ex)
     {
-        db.AdminUsers.Add(new AdminUser
-        {
-            Username = bootstrapUser.Trim(),
-            Password = bootstrapPassword,
-            IsActive = true,
-            CreatedAt = DateTime.Now
-        });
-        await db.SaveChangesAsync();
+        Console.WriteLine($"[Startup] Veritabani baslangic islemleri basarisiz: {ex.Message}");
     }
 }
 

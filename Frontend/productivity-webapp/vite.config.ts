@@ -9,7 +9,7 @@ export default defineConfig({
     open: true,
     proxy: {
       '/api': {
-        target: 'http://localhost:7001', // Backend API adresi
+        target: 'http://localhost:7002', // Backend API adresi
         changeOrigin: true,
       },
     },

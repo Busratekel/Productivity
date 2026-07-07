@@ -1145,10 +1145,13 @@ const AdminPanel: React.FC = () => {
   // Yönetim alt menü görünürlüğü
   const [showManagementSubMenu, setShowManagementSubMenu] = useState(false);
   // Yönetim alt sekmesi
-  const [managementSubTab, setManagementSubTab] = useState<'machine' | 'group' | 'employee' | 'admin'>('machine');
+  const [managementSubTab, setManagementSubTab] = useState<'machine' | 'group' | 'employee' | 'shift' | 'admin'>('machine');
   const [adminUsers, setAdminUsers] = useState<{ id: number; username: string; isActive: boolean }[]>([]);
   const [showAdminUserModal, setShowAdminUserModal] = useState(false);
   const [editingAdminUser, setEditingAdminUser] = useState<{ id?: number; username: string; password: string; isActive: boolean } | null>(null);
+  const [managedEmployees, setManagedEmployees] = useState<{ id: number; name: string; cardNumber: string; department?: string; position?: string; isActive: boolean }[]>([]);
+  const [showEmployeeModal, setShowEmployeeModal] = useState(false);
+  const [editingEmployee, setEditingEmployee] = useState<{ id?: number; name: string; cardNumber: string; department: string; position: string; password: string } | null>(null);
   
   // Planlama alt menü görünürlüğü
   const [showPlanningSubMenu, setShowPlanningSubMenu] = useState(false);
@@ -2054,12 +2057,106 @@ const AdminPanel: React.FC = () => {
     }
   };
 
-  // Yönetim sekmesi görünür olduğunda vardiyaları ve molaları yükle
+  const loadManagedEmployees = async () => {
+    try {
+      const res = await fetch(apiUrl('/api/employees'));
+      if (!res.ok) throw new Error('Çalışanlar yüklenemedi.');
+      const data = await res.json();
+      setManagedEmployees(Array.isArray(data) ? data : []);
+    } catch (err) {
+      console.error(err);
+      setError('Çalışanlar yüklenemedi.');
+    }
+  };
+
+  const saveManagedEmployee = async () => {
+    if (!editingEmployee?.name.trim()) {
+      setError('Ad soyad zorunludur.');
+      return;
+    }
+    if (!editingEmployee.cardNumber.trim()) {
+      setError('Kart numarası zorunludur.');
+      return;
+    }
+    if (!editingEmployee.id && !editingEmployee.password.trim()) {
+      setError('Yeni çalışan için şifre zorunludur.');
+      return;
+    }
+
+    try {
+      if (editingEmployee.id) {
+        const body: Record<string, unknown> = {
+          id: editingEmployee.id,
+          name: editingEmployee.name.trim(),
+          cardNumber: editingEmployee.cardNumber.trim(),
+          department: editingEmployee.department.trim() || null,
+          position: editingEmployee.position.trim() || null,
+          password: editingEmployee.password.trim() || undefined,
+        };
+        if (!body.password) {
+          const existingRes = await fetch(apiUrl(`/api/employees/${editingEmployee.id}`));
+          if (existingRes.ok) {
+            const existing = await existingRes.json();
+            body.password = existing.password || '';
+          }
+        }
+        const res = await fetch(apiUrl(`/api/employees/${editingEmployee.id}`), {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        if (!res.ok) throw new Error('Güncelleme başarısız.');
+      } else {
+        const res = await fetch(apiUrl('/api/employees'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: editingEmployee.name.trim(),
+            cardNumber: editingEmployee.cardNumber.trim(),
+            department: editingEmployee.department.trim() || null,
+            position: editingEmployee.position.trim() || null,
+            password: editingEmployee.password,
+            isActive: true,
+          }),
+        });
+        if (!res.ok) {
+          const msg = await res.text();
+          throw new Error(msg || 'Kayıt başarısız.');
+        }
+      }
+
+      setShowEmployeeModal(false);
+      setEditingEmployee(null);
+      await loadManagedEmployees();
+      await loadDashboardData();
+      setSuccess('Çalışan kaydedildi.');
+    } catch (err: any) {
+      setError(err?.message || 'Çalışan kaydedilemedi.');
+    }
+  };
+
+  const deactivateManagedEmployee = async (id: number) => {
+    if (!window.confirm('Bu çalışanı pasifleştirmek istiyor musunuz?')) return;
+    try {
+      const res = await fetch(apiUrl(`/api/employees/${id}`), { method: 'DELETE' });
+      if (!res.ok) throw new Error('Pasifleştirme başarısız.');
+      await loadManagedEmployees();
+      await loadDashboardData();
+      setSuccess('Çalışan pasifleştirildi.');
+    } catch (err) {
+      setError('Çalışan pasifleştirilemedi.');
+    }
+  };
+
+  // Yönetim sekmesi görünür olduğunda ilgili verileri yükle
   useEffect(() => {
-    if (activeTab === 'management' && managementSubTab === 'employee') {
+    if (activeTab === 'management' && managementSubTab === 'shift') {
       loadShifts().then(() => {
         loadAllShiftBreaks();
       });
+    }
+    if (activeTab === 'management' && managementSubTab === 'employee') {
+      loadManagedEmployees();
     }
     if (activeTab === 'management' && managementSubTab === 'admin') {
       loadAdminUsers();
@@ -2449,48 +2546,6 @@ const AdminPanel: React.FC = () => {
       </div>
     </div>
   );
-      {/* Makine Çalışanları Modal */}
-      {selectedMachineId && (
-        <div className="modal-overlay">
-          <div className="modal-content">
-            <div className="modal-header">
-              <h3>🏭 {selectedMachineName} - Çalışanlar</h3>
-              <button 
-                className="btn btn-secondary"
-                onClick={() => {
-                  setSelectedMachineId(null);
-                  setSelectedMachineName('');
-                  setMachineEmployees([]);
-                }}
-              >
-                ✕ Kapat
-              </button>
-            </div>
-            
-            <div className="modal-body">
-              <div className="table-container">
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>Aktif Çalışan</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {machineEmployees.length === 0 && (
-                      <tr><td style={{ color: '#6c757d' }}>Aktif çalışan bulunmuyor.</td></tr>
-                    )}
-                    {machineEmployees.map((row, index) => (
-                      <tr key={row.id || index}>
-                        <td><strong>{row.employeeName}</strong></td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
 
   const [reportStart, setReportStart] = useState<string>(new Date().toISOString().slice(0,10));
   const [reportEnd, setReportEnd] = useState<string>(new Date().toISOString().slice(0,10));
@@ -4170,6 +4225,83 @@ const AdminPanel: React.FC = () => {
         </div>
       )}
       {managementSubTab === 'employee' && (
+        <div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+            <div>
+              <h3 style={{ margin: 0 }}>👤 Çalışan Yönetimi</h3>
+              <p style={{ margin: '0.35rem 0 0', color: '#64748b', fontSize: '0.9rem' }}>
+                Operatör kart numarası ve şifreleri buradan yönetilir. Worker ekranı girişi bu bilgilerle yapılır.
+              </p>
+            </div>
+            <button
+              className="btn btn-sm btn-primary"
+              onClick={() => {
+                setEditingEmployee({ name: '', cardNumber: '', department: '', position: '', password: '' });
+                setShowEmployeeModal(true);
+              }}
+            >
+              + Çalışan Ekle
+            </button>
+          </div>
+          <div className="table-container">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Ad Soyad</th>
+                  <th>Kart No</th>
+                  <th>Departman</th>
+                  <th>Pozisyon</th>
+                  <th>İşlemler</th>
+                </tr>
+              </thead>
+              <tbody>
+                {managedEmployees.length === 0 && (
+                  <tr>
+                    <td colSpan={5} style={{ textAlign: 'center', color: '#94a3b8' }}>Kayıtlı çalışan yok</td>
+                  </tr>
+                )}
+                {managedEmployees.map((emp) => (
+                  <tr key={emp.id}>
+                    <td><strong>{emp.name}</strong></td>
+                    <td><code>{emp.cardNumber}</code></td>
+                    <td>{emp.department || '-'}</td>
+                    <td>{emp.position || '-'}</td>
+                    <td style={{ display: 'flex', gap: '0.5rem' }}>
+                      <button
+                        className="btn btn-sm btn-secondary"
+                        onClick={async () => {
+                          try {
+                            const res = await fetch(apiUrl(`/api/employees/${emp.id}`));
+                            if (!res.ok) throw new Error('Çalışan bilgisi alınamadı.');
+                            const data = await res.json();
+                            setEditingEmployee({
+                              id: data.id,
+                              name: data.name || '',
+                              cardNumber: data.cardNumber || '',
+                              department: data.department || '',
+                              position: data.position || '',
+                              password: '',
+                            });
+                            setShowEmployeeModal(true);
+                          } catch {
+                            setError('Çalışan bilgisi yüklenemedi.');
+                          }
+                        }}
+                      >
+                        Düzenle / Şifre
+                      </button>
+                      <button className="btn btn-sm btn-danger" onClick={() => deactivateManagedEmployee(emp.id)}>
+                        Pasifleştir
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+      {managementSubTab === 'shift' && (
         <div>
           <h3>⏰ Vardiya Yönetimi</h3>
           <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '0.75rem' }}>
@@ -6664,6 +6796,53 @@ const AdminPanel: React.FC = () => {
         </div>
       )}
       <MachineStartWarnings showCloseButton />
+      {selectedMachineId && (
+        <div
+          className="modal-overlay"
+          onClick={() => {
+            setSelectedMachineId(null);
+            setSelectedMachineName('');
+            setMachineEmployees([]);
+          }}
+        >
+          <div className="modal-content" style={{ maxWidth: '520px' }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>🏭 {selectedMachineName} - Çalışanlar</h3>
+              <button
+                className="btn btn-secondary"
+                onClick={() => {
+                  setSelectedMachineId(null);
+                  setSelectedMachineName('');
+                  setMachineEmployees([]);
+                }}
+              >
+                ✕ Kapat
+              </button>
+            </div>
+            <div className="modal-body">
+              <div className="table-container">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Aktif Çalışan</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {machineEmployees.length === 0 && (
+                      <tr><td style={{ color: '#6c757d' }}>Aktif çalışan bulunmuyor.</td></tr>
+                    )}
+                    {machineEmployees.map((row, index) => (
+                      <tr key={row.id || index}>
+                        <td><strong>{row.employeeName}</strong></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
       {showAdminUserModal && editingAdminUser && (
         <div className="modal-overlay" onClick={() => { setShowAdminUserModal(false); setEditingAdminUser(null); }}>
           <div className="modal-content" style={{ maxWidth: '460px' }} onClick={(e) => e.stopPropagation()}>
@@ -6703,6 +6882,81 @@ const AdminPanel: React.FC = () => {
               <button className="btn btn-primary" style={{ flex: 1 }} onClick={saveAdminUser}>Kaydet</button>
               <button className="btn btn-secondary" style={{ flex: 1 }} onClick={() => { setShowAdminUserModal(false); setEditingAdminUser(null); }}>İptal</button>
             </div>
+          </div>
+        </div>
+      )}
+      {showEmployeeModal && editingEmployee && (
+        <div className="modal-overlay" onClick={() => { setShowEmployeeModal(false); setEditingEmployee(null); }}>
+          <div className="modal-content" style={{ maxWidth: '480px' }} onClick={(e) => e.stopPropagation()}>
+            <h3>{editingEmployee.id ? 'Çalışan Düzenle' : 'Yeni Çalışan'}</h3>
+            <form
+              autoComplete="off"
+              onSubmit={(e) => { e.preventDefault(); saveManagedEmployee(); }}
+              style={{ marginTop: '1rem', display: 'grid', gap: '0.85rem' }}
+            >
+              <div>
+                <label style={{ display: 'block', marginBottom: '0.35rem', fontWeight: 600 }}>Ad Soyad</label>
+                <input
+                  className="production-textbox"
+                  name="employee-full-name"
+                  autoComplete="off"
+                  value={editingEmployee.name}
+                  onChange={(e) => setEditingEmployee({ ...editingEmployee, name: e.target.value })}
+                  style={{ width: '100%' }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', marginBottom: '0.35rem', fontWeight: 600 }}>Kart Numarası</label>
+                <input
+                  className="production-textbox"
+                  name="employee-card-number"
+                  autoComplete="off"
+                  value={editingEmployee.cardNumber}
+                  onChange={(e) => setEditingEmployee({ ...editingEmployee, cardNumber: e.target.value })}
+                  style={{ width: '100%' }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', marginBottom: '0.35rem', fontWeight: 600 }}>Departman</label>
+                <input
+                  className="production-textbox"
+                  name="employee-department"
+                  autoComplete="off"
+                  value={editingEmployee.department}
+                  onChange={(e) => setEditingEmployee({ ...editingEmployee, department: e.target.value })}
+                  style={{ width: '100%' }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', marginBottom: '0.35rem', fontWeight: 600 }}>Pozisyon</label>
+                <input
+                  className="production-textbox"
+                  name="employee-job-title"
+                  autoComplete="off"
+                  value={editingEmployee.position}
+                  onChange={(e) => setEditingEmployee({ ...editingEmployee, position: e.target.value })}
+                  style={{ width: '100%' }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', marginBottom: '0.35rem', fontWeight: 600 }}>
+                  {editingEmployee.id ? 'Yeni Şifre (boş bırakılırsa değişmez)' : 'Şifre'}
+                </label>
+                <input
+                  type="password"
+                  className="production-textbox"
+                  name="employee-worker-pin"
+                  autoComplete="new-password"
+                  value={editingEmployee.password}
+                  onChange={(e) => setEditingEmployee({ ...editingEmployee, password: e.target.value })}
+                  style={{ width: '100%' }}
+                />
+              </div>
+              <div style={{ display: 'flex', gap: '0.75rem', marginTop: '0.4rem' }}>
+                <button type="submit" className="btn btn-primary" style={{ flex: 1 }}>Kaydet</button>
+                <button type="button" className="btn btn-secondary" style={{ flex: 1 }} onClick={() => { setShowEmployeeModal(false); setEditingEmployee(null); }}>İptal</button>
+              </div>
+            </form>
           </div>
         </div>
       )}
@@ -6912,6 +7166,15 @@ const AdminPanel: React.FC = () => {
                   }}
                 >
                   👤 Çalışan Yönetimi
+                </button>
+                <button 
+                  className={`submenu-nav-item ${managementSubTab === 'shift' ? 'active' : ''}`}
+                  onClick={() => { 
+                    setActiveTab('management'); 
+                    setManagementSubTab('shift');
+                  }}
+                >
+                  ⏰ Vardiya Yönetimi
                 </button>
                 <button
                   className={`submenu-nav-item ${managementSubTab === 'admin' ? 'active' : ''}`}

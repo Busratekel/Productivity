@@ -1,13 +1,14 @@
 # Productivity - IIS icin yayin paketi
 # Kullanim:
-#   .\scripts\publish-iis.ps1                    # Sunucuda .NET 10 Hosting Bundle gerekir
-#   .\scripts\publish-iis.ps1 -SelfContained     # .NET runtime klasorde (sunucuya .NET kurulumu gerekmez)
+#   .\scripts\publish-iis.ps1                    # Varsayilan: self-contained win-x64
+#   .\scripts\publish-iis.ps1 -FrameworkDependent  # Sunucuda .NET 10 Hosting Bundle gerekir
 
 param(
-    [switch]$SelfContained
+    [switch]$FrameworkDependent
 )
 
 $ErrorActionPreference = "Stop"
+$SelfContained = -not $FrameworkDependent
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $apiProject = Join-Path $repoRoot "Backend\ProductivityAPI\ProductivityAPI.csproj"
 $feDir = Join-Path $repoRoot "Frontend\productivity-webapp"
@@ -42,6 +43,35 @@ Copy-Item -Path (Join-Path $feDir "dist\*") -Destination $wwwroot -Recurse -Forc
 $logsDir = Join-Path $outDir "logs"
 New-Item -ItemType Directory -Force -Path $logsDir | Out-Null
 
+# Sunucuya kopyalanacak kontrol scripti
+Copy-Item -Path (Join-Path $repoRoot "scripts\verify-iis-deploy.ps1") -Destination $outDir -Force
+
+$startBat = @"
+@echo off
+cd /d "%~dp0"
+set ASPNETCORE_ENVIRONMENT=Production
+set ASPNETCORE_URLS=http://0.0.0.0:8080
+echo Productivity API baslatiliyor (IIS olmadan) http://localhost:8080
+ProductivityAPI.exe
+"@
+Set-Content -Path (Join-Path $outDir "start-standalone.bat") -Value $startBat -Encoding ASCII
+
+$deployReadme = @"
+PRODUCTIVITY - IIS DEPLOY
+=========================
+Bu paket SELF-CONTAINED (win-x64) dir.
+Sunucuya .NET 10 AYRI KURULMAZ ama IIS icin ASP.NET Core Hosting Bundle 10.x GEREKIR.
+
+1) Tum bu klasoru IIS site fiziksel yoluna kopyalayin (exe dahil, 300+ dosya).
+2) Application Pool: .NET CLR = "No Managed Code"
+3) Application Pool'u yeniden baslatin (Verimlilik).
+4) Sorun olursa bu klasorde: powershell -File .\verify-iis-deploy.ps1
+5) logs\stdout_*.log dosyasina bakin.
+
+IIS calismiyorsa gecici test: start-standalone.bat (port 8080)
+"@
+Set-Content -Path (Join-Path $outDir "DEPLOY.txt") -Value $deployReadme -Encoding UTF8
+
 $webConfigPath = Join-Path $outDir "web.config"
 if (Test-Path $webConfigPath) {
     [xml]$webConfig = Get-Content $webConfigPath
@@ -68,5 +98,6 @@ if ($SelfContained) {
 } else {
     Write-Host "Sunucuda .NET 10 ASP.NET Core Hosting Bundle kurulu olmali." -ForegroundColor Yellow
 }
-Write-Host "appsettings.Production.json baglanti dizesini guncelleyin." -ForegroundColor Yellow
+Write-Host "appsettings.Production.json: baglanti appsettings.json'dan gelir (Production'da ezilmez)." -ForegroundColor Yellow
+Write-Host "Sunucuda verify-iis-deploy.ps1 ve DEPLOY.txt dosyalarina bakin." -ForegroundColor Yellow
 Write-Host "iisreset gerekmez; site veya Application Pool'u yeniden baslatmak yeterli." -ForegroundColor Cyan
