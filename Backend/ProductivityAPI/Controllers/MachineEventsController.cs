@@ -16,7 +16,10 @@ namespace ProductivityAPI.Controllers
         private readonly IHubContext<ProductivityHub> _hubContext;
         private readonly IPLCService _plcService;
 
-        public MachineEventsController(ProductivityDbContext context, IHubContext<ProductivityHub> hubContext, IPLCService plcService)
+        public MachineEventsController(
+            ProductivityDbContext context,
+            IHubContext<ProductivityHub> hubContext,
+            IPLCService plcService)
         {
             _context = context;
             _hubContext = hubContext;
@@ -215,6 +218,7 @@ namespace ProductivityAPI.Controllers
         [HttpGet("open")]
         public async Task<ActionResult<IEnumerable<object>>> GetOpenMachineEvents()
         {
+            var now = DateTime.Now;
             var openEvents = await _context.MachineEvents
                 .Where(me => me.EndTime == null && (me.Reason == null || me.Reason == ""))
                 .Select(me => new {
@@ -225,7 +229,11 @@ namespace ProductivityAPI.Controllers
                     description = me.Description
                 })
                 .ToListAsync();
-            return Ok(openEvents);
+            // Popup yalnızca 60sn dolmuş eventler için
+            var popupEvents = openEvents
+                .Where(me => (now - me.startTime).TotalSeconds >= 60)
+                .ToList();
+            return Ok(popupEvents);
         }
     }
 

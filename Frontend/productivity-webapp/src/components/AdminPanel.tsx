@@ -314,8 +314,18 @@ function getMachineShiftFilterMetrics(
   const shiftNames = [...new Set(windows.map((w: any) => w.shiftName || w.ShiftName).filter(Boolean))];
 
   const perMachineDivisor = machines.length > 1 ? machines.length : 1;
-  const efficiency = availableHoursSum > 0 && workingHoursSum > 0
-    ? (workingHoursSum / availableHoursSum) * 100
+  const workingForEfficiency = operatingHoursSum;
+  const availableForEfficiency = windows.reduce((acc: number, w: any) => {
+    const elapsed = getWindowHoursForMetrics(w, now, preferBackendShiftHours);
+    const excluded = Number(w.excludedBreakHours ?? w.ExcludedBreakHours ?? 0);
+    const backendAvailable = Number(w.availableHours ?? w.AvailableHours ?? 0);
+    if (backendAvailable > 0 && preferBackendShiftHours) {
+      return acc + backendAvailable;
+    }
+    return acc + Math.max(0, elapsed - excluded);
+  }, 0);
+  const efficiency = availableForEfficiency > 0 && workingForEfficiency > 0
+    ? (workingForEfficiency / availableForEfficiency) * 100
     : 0;
 
   return {
@@ -5664,15 +5674,23 @@ const AdminPanel: React.FC = () => {
                   : avgEffPercent;
                 const netWorkingHours = shiftFiltered
                   ? shiftFiltered.workingHours
-                  : avg(list.map((r:any) => Number(r.effectiveHours ?? r.EffectiveHours ?? 0)));
+                  : avg(list.map((r:any) => Number(r.effectiveHours ?? r.EffectiveHours ?? r.operatingHours ?? r.OperatingHours ?? 0)));
                 const netAvailableHours = shiftFiltered
-                  ? shiftFiltered.availableHours
-                  : avg(list.map((r:any) => Number(r.availableHours ?? r.AvailableHours ?? 0)));
-                const chartTimeEfficiencyPercent = shiftFiltered
-                  ? shiftFiltered.efficiency
-                  : netAvailableHours > 0 && netWorkingHours > 0
-                    ? (netWorkingHours / netAvailableHours) * 100
-                    : backendEfficiencyPercent;
+                  ? (shiftFiltered.excludedBreakHours > 0
+                    ? shiftFiltered.availableHours
+                    : shiftFiltered.shiftHours)
+                  : avg(list.map((r:any) => {
+                    const elapsed = Number(r.elapsedShiftHours ?? r.ElapsedShiftHours ?? r.totalShiftHours ?? r.TotalShiftHours ?? 0);
+                    const excluded = Number(r.excludedBreakHours ?? r.ExcludedBreakHours ?? 0);
+                    const backendAvail = Number(r.availableHours ?? r.AvailableHours ?? 0);
+                    return backendAvail > 0 ? backendAvail : Math.max(0, elapsed - excluded);
+                  }));
+                const grossWorkHours = shiftFiltered
+                  ? shiftFiltered.operatingHours
+                  : avg(list.map((r:any) => Number(r.operatingHours ?? r.OperatingHours ?? 0)));
+                const chartTimeEfficiencyPercent = netAvailableHours > 0 && grossWorkHours > 0
+                  ? (grossWorkHours / netAvailableHours) * 100
+                  : backendEfficiencyPercent;
 
                 const cappedBreakdownHours = shiftFiltered
                   ? Math.max(0, shiftFiltered.breakdownHours)

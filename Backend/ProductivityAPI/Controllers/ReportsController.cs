@@ -361,8 +361,9 @@ namespace ProductivityAPI.Controllers
             }
 
             // Verimlilik = net çalışma / kullanılabilir süre
-            // Net çalışma = brüt çalışma − plansız duruşlar (makine başlatılmadı ayrı dilim, brütten düşülmez)
-            metrics.WorkingHours = Math.Max(0, metrics.OperatingHours - metrics.BreakdownHours);
+            // Net çalışma = brüt çalışma (session/PLC aktif süre). Plansız duruşlar grafikte ayrı dilim;
+            // brüt çalışmadan tekrar düşülmez (aksi halde çifte sayım → %0).
+            metrics.WorkingHours = metrics.OperatingHours;
             metrics.AvailableHours = Math.Max(0, metrics.ShiftHours - metrics.PlannedNonWorkingBreakHours);
             metrics.EffectiveHours = metrics.WorkingHours;
             metrics.EfficiencyPercent = CalculateMachineEfficiencyPercent(
@@ -1926,9 +1927,9 @@ namespace ProductivityAPI.Controllers
                     : 0.0;
                 
                 // Verimlilik = net çalışma / kullanılabilir süre
-                // Net çalışma = brüt çalışma − plansız duruşlar (makine başlatılmadı ayrı dilim)
-                // Kullanılabilir: referans süre − "mola dahil değil" planlı molalar
-                var workingHours = Math.Max(0, operatingHours - breakdownHours);
+                // Net çalışma = brüt çalışma (session/PLC). Duruşlar ayrı dilim; brütten tekrar düşülmez.
+                // Kullanılabilir: geçen süre − "mola dahil değil" planlı molalar
+                var workingHours = operatingHours;
                 var currentAvailableHours = Math.Max(0, elapsedCapHours - machineExcludedBreakHours);
                 var fullPlannedNonWorkingBreakHours = CalculateMachineBreakHoursForRange(
                     m.Id,

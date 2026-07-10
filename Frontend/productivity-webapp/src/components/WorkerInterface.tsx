@@ -170,15 +170,7 @@ const WorkerInterface: React.FC = () => {
         const res = await fetch(apiUrl('/api/machineevents/open'));
         if (!res.ok) return;
         const data = await res.json();
-        // Sadece reason'ı null olan ve 1 dakikası dolmuş eventler popup adayıdır
-        const now = Date.now();
-        const pending: PendingStopReason[] = data
-          .filter((ev: any) => {
-            if (ev.reason != null) return false;
-            const start = new Date(ev.startTime).getTime();
-            return (now - start) >= 60000; // 1 dakika geçtiyse
-          })
-          .map((ev: any) => ({
+        const pending: PendingStopReason[] = data.map((ev: any) => ({
             eventId: ev.eventId,
             machineId: ev.machineId,
             timestamp: new Date(ev.startTime).getTime()
@@ -213,9 +205,6 @@ const WorkerInterface: React.FC = () => {
     !assignedMachineId || assignedMachineId === 'null' || assignedMachineId === ''
       ? openMachineEvents
       : openMachineEvents.filter(ev => String(ev.machineId) === String(assignedMachineId));
- console.log('assignedMachineId', assignedMachineId);
-console.log('openMachineEvents', openMachineEvents);
-console.log('filteredOpenMachineEvents', filteredOpenMachineEvents);
   // Popup overlay açıkken body scroll'unu engelle
   useEffect(() => {
     // Hem duruş sebebi popup'ı hem de MachineStartWarnings popup'ı DOM'da mı?
@@ -263,156 +252,6 @@ console.log('filteredOpenMachineEvents', filteredOpenMachineEvents);
       setElapsedTime(`${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`);
     }
   };
-  
-  {filteredOpenMachineEvents.length > 0 ? (
-    <div
-      style={{
-        position: 'fixed',
-        top: 0,
-        left: 0,
-        width: '100vw',
-        height: '100vh',
-        backgroundColor: 'rgba(0,0,0,0.85)',
-        zIndex: 9999,
-        display: 'flex',
-        justifyContent: 'center',
-        alignItems: 'flex-start',
-        overflowY: 'auto',
-        pointerEvents: 'auto',
-      }}
-    >
-      <div
-        style={{
-          display: 'flex',
-          flexWrap: 'wrap',
-          gap: '32px',
-          justifyContent: 'center',
-          alignItems: 'flex-start',
-          maxWidth: '95vw',
-          width: 'auto',
-          minHeight: '100vh',
-          overflow: 'visible',
-          pointerEvents: 'none',
-        }}
-      >
-        {filteredOpenMachineEvents.length > 0 && filteredOpenMachineEvents
-          .map((pending) => (
-          <div
-            key={pending.eventId}
-            className="stop-reasons mandatory-popup"
-            style={{
-              backgroundColor: '#fff',
-              padding: '40px',
-              borderRadius: '15px',
-              maxWidth: '500px',
-              minWidth: '340px',
-              width: '100%',
-              boxShadow: '0 0 50px rgba(255, 0, 0, 0.5)',
-              border: '3px solid #ff6b6b',
-              margin: 0,
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              pointerEvents: 'auto',
-              zIndex: 10000,
-              maxHeight: '90vh',
-              overflowY: 'auto',
-            }}
-          >
-            <h2 style={{ fontSize: '32px', marginBottom: '20px', color: '#ff6b6b' }}>
-              ⚠️ ZORUNLU: Duruş Sebebi Seçin! (Event #{pending.eventId})
-            </h2>
-            {/* Makine çalışıyorsa KIRMIZI UYARI */}
-            {machines.find(m => m.id === pending.machineId)?.isRunning && (
-              <div
-                style={{
-                  backgroundColor: '#ff6b6b',
-                  color: 'white',
-                  padding: '15px',
-                  borderRadius: '8px',
-                  marginBottom: '20px',
-                  fontWeight: 'bold',
-                  fontSize: '18px',
-                  animation: 'pulse 1s infinite'
-                }}
-              >
-                      🚨 MAKİNE HALA ÇALIŞIYOR! 🚨<br/>
-                      Lütfen duruş sebebini seçin!
-                    </div>
-                  )}
-                  <p style={{ fontSize: '20px', marginBottom: '10px' }}>
-                    Makine: <strong>{machines.find(m => m.id === pending.machineId)?.name}</strong>
-                  </p>
-                  <p style={{ color: '#666', marginBottom: '30px' }}>
-                    Sistem kilitli - Duruş sebebi seçmeden devam edemezsiniz!
-                  </p>
-                  {/* Show breakdown reasons based on machine group (NSC or not) */}
-                  {(() => {
-                    const machine = machines.find(m => m.id === pending.machineId);
-                    let groupName = '';
-                    if (machine && (machine as any).groupName) {
-                      groupName = (machine as any).groupName;
-                    } else if (machine && machine.name && machine.name.toLowerCase().includes('nsc')) {
-                      groupName = 'NSC';
-                    }
-
-                    // NSC-specific reasons
-                    const nscReasons = [
-                      { label: '🔧 Makine Arızası', value: 'Makine Arızası' },
-                      { label: '🧵 İplik Değişimi', value: 'İplik Değişimi' },
-                      { label: '📋 Üretim Planı Değişikliği', value: 'Üretim Planı Değişikliği' },
-                      { label: '☕ Operatör Molası', value: 'Operatör Molası' },
-                      { label: '🔄 Ürün Değişimi', value: 'Ürün Değişimi' },
-                      { label: '🛑 Tıkanma', value: 'Tıkanma' },
-                      { label: '🧶 Elyaf Sarma', value: 'Elyaf Sarma' }
-                    ];
-                    // Standard reasons
-                    const stdReasons = [
-                      { label: '🔧 Makine Arızası', value: 'Makine Arızası' },
-                      { label: '🧵 İplik Değişimi', value: 'İplik Değişimi' },
-                      { label: '📋 Üretim Planı Değişikliği', value: 'Üretim Planı Değişikliği' },
-                      { label: '☕ Operatör Molası', value: 'Operatör Molası' }
-                    ];
-                    // NSC ile başlayan tüm grup adları için özel sebepler
-                    const isNSC = /^nsc/i.test(groupName.trim());
-                    const reasons = isNSC ? nscReasons : stdReasons;
-                    return (
-                      <div
-                        className="reason-buttons"
-                        style={{
-                          display: 'grid',
-                          gridTemplateColumns: '1fr 1fr',
-                          gap: '15px',
-                          width: '100%',
-                          maxWidth: 420,
-                          margin: '0 auto',
-                          overflowY: 'auto',
-                          maxHeight: 350,
-                        }}
-                      >
-                        {reasons.map(r => (
-                          <button
-                            key={r.value}
-                            className="reason-btn"
-                            tabIndex={0}
-                            onClick={() => { handleStopReason(r.value, pending); }}
-                            onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { handleStopReason(r.value, pending); }}}
-                            style={{ fontSize: '18px', padding: '20px', pointerEvents: 'auto' }}
-                          >
-                            {r.label}
-                          </button>
-                        ))}
-                      </div>
-                    );
-                  })()}
-                  <p style={{ marginTop: '20px', fontSize: '14px', color: '#999', textAlign: 'center' }}>
-                    ⚠️ Bu popup sayfa yenilense bile kapanmaz
-                  </p>
-                </div>
-              ))}
-            </div>
-          </div>
-        ) : null}
 
   // Sayaç başlatma
   useEffect(() => {
@@ -487,71 +326,8 @@ console.log('filteredOpenMachineEvents', filteredOpenMachineEvents);
           return;
         }
 
-        // SADECE: Çalışıyordu → Durdu
+        // SADECE: Çalışıyordu → Durdu (event + kilit PLCMonitoringService tarafından açılır)
         if (machineState.prevIsRunning === true && currentRunning === false) {
-          const now = Date.now();
-          // 1 dakika beklemeden event başlatılırken reason 'Tanımsız Duruş' olarak gönder, hemen kapat
-          // Makine tekrar çalışmazsa 1 dakika sonra popup açılacak
-          let eventIdTemp = null;
-          fetch(`${API_BASE_URL}/machineevents/start`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ 
-              MachineId: machineId,
-              EventType: 5, // 5 = DateTime.Now (yeni)
-              Description: null,
-              Reason: null // Başlangıçta reason null gönder
-            })
-          })
-            .then(res => res.json())
-            .then(async data => {
-              const eventId = data.id;
-              eventIdTemp = eventId;
-              // 1 dakika bekle, makine tekrar çalışmazsa popup aç
-              setTimeout(async () => {
-                // Makine tekrar çalıştıysa popup açma
-                const currentMachines = machinesRef.current;
-                const machine = currentMachines.find(m => m.id === machineId);
-                if (machine && machine.isRunning) {
-                  // Event zaten kapatıldı
-                  return;
-                }
-                // Event süresi gerçekten 1 dakikadan kısa mı?
-                const nowTimeout = Date.now();
-                const elapsed = (nowTimeout - now) / 1000;
-                if (elapsed < 60) {
-                  // Otomatik kapat, reason Tanımsız Duruş yap
-                  await fetch(`${API_BASE_URL}/machineevents/update-reason`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ machineId, eventId, reason: 'Tanımsız Duruş' })
-                  });
-                  await fetch(`${API_BASE_URL}/machineevents/end`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ machineId, eventId })
-                  });
-                  return;
-                }
-                // 1 dakika üstü ise popup aç
-                const pendingReason = { eventId, machineId, timestamp: now };
-                setPendingStopReasons(prev => [...prev, pendingReason]);
-                setOpenMachineEvents(prev => [...prev, pendingReason]);
-                setStopMode('machine');
-                setStepBeforePopup(step);
-                setStep('machine-stopped');
-                setSelectedMachineId(machineId);
-                // Makineyi kilitle (sebep seçilmeden)
-                try {
-                  await fetch(apiUrl(`/plc/set-machine-lock?machineId=${machineId}&value=true`), { method: 'POST' });
-                } catch (err) {
-                  console.error('Makine kilitleme hatası:', err);
-                }
-              }, 60000);
-              // 1 dakika içinde makine tekrar çalışırsa event hemen kapatılır
-              // (Makine tekrar çalıştığında event kapatma kodu zaten mevcut)
-            })
-            .catch(err => console.error('MachineEvent oluşturma hatası:', err));
           setMachineStopStates(prev => ({
             ...prev,
             [machineId]: { prevIsRunning: false, stopConfirmCount: 0 }
@@ -559,52 +335,8 @@ console.log('filteredOpenMachineEvents', filteredOpenMachineEvents);
           return;
         }
     
-        // Tekrar başladı
+        // Tekrar başladı (<60sn kısa duruşta backend event'i kapatır ve kilidi açar)
         if (currentRunning === true && machineState.prevIsRunning === false) {
-          const machine = currentMachines.find(m => m.id === machineId);
-          const machineName = machine?.name || `Makine ${machineId}`;
-          // Tüm pendingReason'ları kontrol et (aynı makinede birden fazla event olabilir)
-          pendingStopReasons.forEach(async pending => {
-            if (pending.machineId === machineId) {
-              const elapsedSeconds = (Date.now() - pending.timestamp) / 1000;
-              let autoReason = null;
-              if (elapsedSeconds < 60) {
-                autoReason = 'Tanımsız Duruş';
-              } else {
-                autoReason = 'Sebep Seçilemedi';
-              }
-              // Reason güncelle
-              try {
-                const res = await fetch(`${API_BASE_URL}/machineevents/update-reason`, {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ 
-                    machineId,
-                    eventId: pending.eventId,
-                    reason: autoReason
-                  })
-                });
-                if (res.ok || res.status === 404) {
-                  // Event kapat
-                  await fetch(`${API_BASE_URL}/machineevents/end`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ machineId, eventId: pending.eventId })
-                  });
-                  // eventId ile sil
-                  setOpenMachineEvents(prev => prev.filter(ev => ev.eventId !== pending.eventId));
-                  setPendingStopReasons(prev => prev.filter(ev => ev.eventId !== pending.eventId));
-                  setSuccess(`${machineName} tekrar çalışmaya başladı! ✅`);
-                      setTimeout(() => setSuccess(null), 5000);
-                } else {
-                  setError('Duruş sebebi güncellenemedi!');
-                }
-              } catch (err) {
-                setError('MachineEvent güncelleme/kapatma hatası!');
-                console.error('MachineEvent güncelleme/kapatma hatası:', err);
-              }
-            }
-          });
           setMachineStopStates(prev => ({
             ...prev,
             [machineId]: { prevIsRunning: true, stopConfirmCount: 0 }

@@ -80,7 +80,7 @@ namespace ProductivityAPI.Controllers
         {
             var result = await _plcService.StartMachineAsync(machineId);
             return result ? Ok(new { Message = $"Makine {machineId} başlatma komutu gönderildi" })
-                          : BadRequest(new { Error = $"Makine {machineId} başlatılamadı" });
+                          : BadRequest(new { Error = $"Makine {machineId} başlatılamadı. Duruş sebebi seçilmemiş olabilir." });
         }
 
         [HttpPost("machines/{machineId}/stop")]

@@ -269,11 +269,6 @@ namespace ProductivityAPI.Services
 
         public async Task<bool> IsMachineLockedAsync(int machineId)
         {
-            if (_mockEnabled)
-            {
-                // Mock: Kilitli değil gibi göster
-                return false;
-            }
             var machine = await _db.Machines.FindAsync(machineId);
             if (machine == null || string.IsNullOrEmpty(machine.PLCFaultBitAddress))
                 return false;
@@ -304,8 +299,24 @@ namespace ProductivityAPI.Services
             return machines;
         }
 
+        private async Task<bool> RequiresMandatoryStopReasonAsync(int machineId)
+        {
+            var openEvent = await _db.MachineEvents
+                .AsNoTracking()
+                .FirstOrDefaultAsync(e => e.MachineId == machineId && e.EndTime == null);
+            if (openEvent == null || !string.IsNullOrWhiteSpace(openEvent.Reason))
+                return false;
+            return (DateTime.Now - openEvent.StartTime).TotalSeconds >= 60;
+        }
+
         public async Task<bool> StartMachineAsync(int machineId)
         {
+            if (await RequiresMandatoryStopReasonAsync(machineId))
+            {
+                await LockMachineAsync(machineId);
+                _logger.LogWarning("Makine {MachineId} başlatma reddedildi: 60sn üstü duruşta sebep seçilmedi", machineId);
+                return false;
+            }
             // Sadece PLC'ye START sinyali gönder
             try
             {
@@ -370,12 +381,6 @@ namespace ProductivityAPI.Services
         public Task<bool> SetSpeedAsync(int machineId, int rpm)
         {
             // Hız PLC'ye yazılmıyor, sadece okuyoruz
-            if (_mockEnabled)
-            {
-                _machineSpeedState[machineId] = Math.Max(0, rpm);
-                _logger.LogInformation($"Makine {machineId} hız {rpm} rpm (Mock)");
-                return Task.FromResult(true);
-            }
             
             _logger.LogWarning("SetSpeedAsync çağrıldı ama PLC'ye yazma yapmıyoruz");
             return Task.FromResult(false);
