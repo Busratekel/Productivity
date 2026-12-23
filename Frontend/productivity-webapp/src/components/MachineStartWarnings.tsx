@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useRef } from "react";
+import { apiUrl } from "../config/apiBase";
 
 interface Warning {
   machineName: string;
@@ -27,10 +28,14 @@ const MachineStartWarnings: React.FC<MachineStartWarningsProps> = ({ showCloseBu
 
   // Uyarıları çek
   const fetchWarnings = async () => {
-    const res = await fetch("/api/machinestartwarnings");
-    if (res.ok) {
-      const data = await res.json();
-      setWarnings(data);
+    try {
+      const res = await fetch(apiUrl("/api/machinestartwarnings"));
+      if (res.ok) {
+        const data = await res.json();
+        setWarnings(data);
+      }
+    } catch {
+      // Backend kapalıysa sessizce geç (dev proxy / API restart)
     }
   };
 

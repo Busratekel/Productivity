@@ -208,6 +208,44 @@ namespace ProductivityAPI.Services
             };
         }
 
+        private void InvalidatePlcConnection(string? ipAddress, short rack, short slot)
+        {
+            if (string.IsNullOrWhiteSpace(ipAddress))
+                return;
+            var key = $"{ipAddress}:{rack}:{slot}";
+            if (!_plcConnections.TryGetValue(key, out var plc))
+                return;
+            _plcConnections.Remove(key);
+            try { plc.Close(); } catch { /* ignore */ }
+            _logger.LogWarning("PLC bağlantısı geçersiz kılındı (yeniden bağlanılacak): {Key}", key);
+        }
+
+        private async Task<bool> WritePlcBitWithReconnectAsync(Machine machine, string address, bool value, string operation)
+        {
+            var rack = (short)(machine.PLCRack ?? 0);
+            var slot = (short)(machine.PLCSlot ?? 1);
+            for (var attempt = 1; attempt <= 2; attempt++)
+            {
+                var plc = await GetOrCreatePlcConnectionAsync(machine.PLCIpAddress, rack, slot);
+                if (plc == null || !plc.IsConnected)
+                {
+                    _logger.LogError("❌ PLC bağlantısı yok - Makine {MachineId} ({Operation})", machine.Id, operation);
+                    return false;
+                }
+                try
+                {
+                    plc.Write(address, value);
+                    return true;
+                }
+                catch (Exception ex) when (attempt == 1)
+                {
+                    _logger.LogWarning(ex, "PLC {Operation} başarısız (deneme 1) - Makine {MachineId}, bağlantı yenileniyor", operation, machine.Id);
+                    InvalidatePlcConnection(machine.PLCIpAddress, rack, slot);
+                }
+            }
+            return false;
+        }
+
         public async Task<bool> UnlockMachineAsync(int machineId)
         {
             try
@@ -218,18 +256,10 @@ namespace ProductivityAPI.Services
                     _logger.LogWarning($"Makine {machineId} PLC veya FaultBit bilgisi eksik");
                     return false;
                 }
-                var plc = await GetOrCreatePlcConnectionAsync(machine.PLCIpAddress, (short)(machine.PLCRack ?? 0), (short)(machine.PLCSlot ?? 1));
-                if (plc != null && plc.IsConnected)
-                {
-                    plc.Write(machine.PLCFaultBitAddress, false);
+                var ok = await WritePlcBitWithReconnectAsync(machine, machine.PLCFaultBitAddress, false, "kilit açma");
+                if (ok)
                     _logger.LogInformation($"🔓 PLC kilitleme bayrağı temizlendi - Makine {machineId} tekrar başlatılabilir");
-                    return true;
-                }
-                else
-                {
-                    _logger.LogError($"❌ PLC bağlantısı yok - Makine {machineId}");
-                    return false;
-                }
+                return ok;
             }
             catch (Exception ex)
             {
@@ -247,18 +277,12 @@ namespace ProductivityAPI.Services
                     _logger.LogWarning($"Makine {machineId} PLC veya FaultBit bilgisi eksik");
                     return false;
                 }
-                var plc = await GetOrCreatePlcConnectionAsync(machine.PLCIpAddress, (short)(machine.PLCRack ?? 0), (short)(machine.PLCSlot ?? 1));
-                if (plc != null && plc.IsConnected)
-                {
-                    plc.Write(machine.PLCFaultBitAddress, true); // KİLİTLE
+                var ok = await WritePlcBitWithReconnectAsync(machine, machine.PLCFaultBitAddress, true, "kilitleme");
+                if (ok)
                     _logger.LogInformation($"🔒 PLC kilitleme bayrağı SETLENDİ - Makine {machineId} KİLİTLENDİ");
-                    return true;
-                }
                 else
-                {
-                    _logger.LogError($"❌ PLC bağlantısı yok - Makine {machineId}");
-                    return false;
-                }
+                    _logger.LogError($"❌ PLC kilitleme başarısız - Makine {machineId}");
+                return ok;
             }
             catch (Exception ex)
             {

@@ -121,7 +121,7 @@ namespace ProductivityAPI.Services
                         db.MachineEvents.Update(openEvent);
                         await db.SaveChangesAsync();
                         await _hubContext.Clients.All.SendAsync("MachineEventEnded", openEvent.Id, machineId, openEvent.EventType.ToString(), openEvent.EndTime);
-                        var anyOpenSession = await db.MachineSessions.AnyAsync(ms => ms.MachineId == machineId && ms.EndTime == null);
+                        var anyOpenSession = HasOpenMachineSession(db, machineId);
                         if (!anyOpenSession)
                         {
                             db.MachineSessions.Add(new MachineSession
@@ -149,18 +149,8 @@ namespace ProductivityAPI.Services
                     db.MachineEvents.Update(openEvent);
                     await db.SaveChangesAsync();
                     await _hubContext.Clients.All.SendAsync("MachineEventEnded", openEvent.Id, machineId, openEvent.EventType.ToString(), openEvent.EndTime);
-                    var anyOpenSessionAfterReason = await db.MachineSessions.AnyAsync(ms => ms.MachineId == machineId && ms.EndTime == null);
-                    if (!anyOpenSessionAfterReason)
-                    {
-                        db.MachineSessions.Add(new MachineSession
-                        {
-                            MachineId = machineId,
-                            StartTime = now,
-                            IsActive = true,
-                            Status = MachineSessionStatus.Aktif
-                        });
+                    if (TryAddAktifMachineSession(db, machineId, now))
                         await db.SaveChangesAsync();
-                    }
                     return;
                 }
 
@@ -221,37 +211,43 @@ namespace ProductivityAPI.Services
                     openSession.EndReason = "Makine çalışmaya başladı (statü 0'dan 1'e geçiş)";
                     db.MachineSessions.Update(openSession);
 
-                    // Yeni aktif MachineSession aç
-                    var anyOpenSession = await db.MachineSessions.AnyAsync(ms => ms.MachineId == machineId && ms.EndTime == null);
-                    if (!anyOpenSession)
-                    {
-                        var session = new MachineSession
-                        {
-                            MachineId = machineId,
-                            StartTime = now,
-                            IsActive = true,
-                            Status = MachineSessionStatus.Aktif
-                        };
-                        db.MachineSessions.Add(session);
-                    }
+                    // Yeni aktif MachineSession aç (henüz kaydedilmemiş local kayıtları da hesaba kat)
+                    TryAddAktifMachineSession(db, machineId, now);
                     await db.SaveChangesAsync();
                     Console.WriteLine($"[SESSION] Makine {machineId} için statü 1 (Aktif) session açıldı: {now:yyyy-MM-dd HH:mm:ss}");
                     return;
                 }
                     // Event yoksa normal session açılır
-                    var anyOpenSession2 = await db.MachineSessions.AnyAsync(ms => ms.MachineId == machineId && ms.EndTime == null);
-                    if (!anyOpenSession2) {
-                        var session = new MachineSession
-                        {
-                            MachineId = machineId,
-                            StartTime = now,
-                            IsActive = true,
-                            Status = MachineSessionStatus.Aktif
-                        };
-                        db.MachineSessions.Add(session);
-                    }
+                    TryAddAktifMachineSession(db, machineId, now);
                     await db.SaveChangesAsync();
                 }
+        }
+
+        private static bool HasOpenMachineSession(ProductivityDbContext db, int machineId)
+        {
+            // Aynı DbContext'te henüz kaydedilmemiş Add/Update varsa Local esas alınır
+            // (ör. EndTime az önce set edildi → DB'de hâlâ null görünmesin)
+            var localForMachine = db.MachineSessions.Local
+                .Where(ms => ms.MachineId == machineId)
+                .ToList();
+            if (localForMachine.Count > 0)
+                return localForMachine.Any(ms => ms.EndTime == null);
+
+            return db.MachineSessions.Any(ms => ms.MachineId == machineId && ms.EndTime == null);
+        }
+
+        private static bool TryAddAktifMachineSession(ProductivityDbContext db, int machineId, DateTime startTime)
+        {
+            if (HasOpenMachineSession(db, machineId))
+                return false;
+            db.MachineSessions.Add(new MachineSession
+            {
+                MachineId = machineId,
+                StartTime = startTime,
+                IsActive = true,
+                Status = MachineSessionStatus.Aktif
+            });
+            return true;
         }
 
         private static bool IsMachineInScheduleWindow(Machine machine, DateTime now)
@@ -701,15 +697,12 @@ namespace ProductivityAPI.Services
                             {
                                 if (isRunning)
                                 {
-                                    db.MachineSessions.Add(new MachineSession
+                                    if (TryAddAktifMachineSession(db, machine.Id, currentWindow!.Value.Start))
                                     {
-                                        MachineId = machine.Id,
-                                        StartTime = currentWindow!.Value.Start,
-                                        IsActive = true,
-                                        Status = MachineSessionStatus.Aktif
-                                    });
-                                    openSession = await db.MachineSessions.FirstOrDefaultAsync(ms => ms.MachineId == machine.Id && ms.EndTime == null);
-                                    Console.WriteLine($"[VARDIYA BAŞI] Makine {machine.Id} için vardiya başında statü 1 session açıldı.");
+                                        openSession = db.MachineSessions.Local.FirstOrDefault(ms => ms.MachineId == machine.Id && ms.EndTime == null)
+                                            ?? await db.MachineSessions.FirstOrDefaultAsync(ms => ms.MachineId == machine.Id && ms.EndTime == null);
+                                        Console.WriteLine($"[VARDIYA BAŞI] Makine {machine.Id} için vardiya başında statü 1 session açıldı.");
+                                    }
                                 }
                                 else
                                 {
@@ -735,78 +728,72 @@ namespace ProductivityAPI.Services
                                 await plcService.LockMachineAsync(machine.Id);
                             }
 
-                            // STATÜ 0: vardiya başında makine hiç çalışmadıysa, 2 dk sinyal yok → MakineBaşlatılmadı
-                            if (ShouldTrackMakineBaslatilmadi(isRunning, openSession, openEvent))
-                            {
-                                if (!_noSignalSince.ContainsKey(machine.Id))
-                                {
-                                    _noSignalSince[machine.Id] = now;
-                                    Console.WriteLine($"[WAIT] Makine {machine.Id} için sinyal yok, bekleme BAŞLADI: {now:HH:mm:ss}");
-                                }
-                                else
-                                {
-                                    var noSignalStart = _noSignalSince[machine.Id];
-                                    var minutesPassed = (now - noSignalStart).TotalMinutes;
-                                    if (minutesPassed >= 2)
-                                    {
-                                        var sessionStart = noSignalStart.AddMinutes(2);
-                                        var session = new MachineSession
-                                        {
-                                            MachineId = machine.Id,
-                                            StartTime = sessionStart,
-                                            IsActive = true,
-                                            Status = MachineSessionStatus.MakineBaşlatılmadı
-                                        };
-                                        db.MachineSessions.Add(session);
-                                        Console.WriteLine($"[STATU0] Makine {machine.Id} için statü 0 session açıldı (MakineBaşlatılmadı, 2 dk)");
-                                        _noSignalSince.Remove(machine.Id);
-                                    }
-                                    else
-                                    {
-                                        Console.WriteLine($"[WAIT] Makine {machine.Id} için statü 0 session bekliyor: {minutesPassed:F1} dakika geçti, 2 dk dolmadı.");
-                                    }
-                                }
-                            }
-                            // MAKİNE ÇALIŞIYORSA: açık duruş event'i varken session açılmaz (sebep seçilmemiş veya makine hâlâ duruyor)
-                            else if (isRunning && openEvent == null)
-                            {
-                                if (_noSignalSince.ContainsKey(machine.Id))
-                                    _noSignalSince.Remove(machine.Id);
+                            var hadPreviousState = _previousStates.TryGetValue(machine.Id, out var previousState);
+                            var stateChanged = hadPreviousState && previousState != isRunning;
 
-                                if (openSession == null)
-                                {
-                                    var session = new MachineSession
-                                    {
-                                        MachineId = machine.Id,
-                                        StartTime = now,
-                                        IsActive = true,
-                                        Status = MachineSessionStatus.Aktif
-                                    };
-                                    db.MachineSessions.Add(session);
-                                    Console.WriteLine($"[STATU1] Makine {machine.Id} için statü 1 session açıldı (Makine çalışıyor)");
-                                }
-                            }
-                            else if (isRunning && openEvent != null)
+                            // Durum değişimi: tek yerden handle et (STATU1 ile çift session açılmasın)
+                            if (stateChanged)
                             {
-                                // Açık event varken session yalnızca HandleMachineEventAsyncWithPlc ile açılır (sebep/kilit kuralları)
                                 await HandleMachineEventAsyncWithPlc(db, plcService, machine.Id, isRunning);
+                                _previousStates[machine.Id] = isRunning;
                             }
                             else
                             {
-                                if (_noSignalSince.ContainsKey(machine.Id))
-                                    _noSignalSince.Remove(machine.Id);
-                            }
+                                if (!hadPreviousState)
+                                    _previousStates[machine.Id] = isRunning;
 
-                            if (!_previousStates.ContainsKey(machine.Id))
-                            {
-                                _previousStates[machine.Id] = isRunning;
-                                continue;
-                            }
-                            var previousState = _previousStates[machine.Id];
-                            if (previousState != isRunning)
-                            {
-                                await HandleMachineEventAsyncWithPlc(db, plcService, machine.Id, isRunning);
-                                _previousStates[machine.Id] = isRunning;
+                                // STATÜ 0: vardiya başında makine hiç çalışmadıysa, 2 dk sinyal yok → MakineBaşlatılmadı
+                                if (ShouldTrackMakineBaslatilmadi(isRunning, openSession, openEvent))
+                                {
+                                    if (!_noSignalSince.ContainsKey(machine.Id))
+                                    {
+                                        _noSignalSince[machine.Id] = now;
+                                        Console.WriteLine($"[WAIT] Makine {machine.Id} için sinyal yok, bekleme BAŞLADI: {now:HH:mm:ss}");
+                                    }
+                                    else
+                                    {
+                                        var noSignalStart = _noSignalSince[machine.Id];
+                                        var minutesPassed = (now - noSignalStart).TotalMinutes;
+                                        if (minutesPassed >= 2)
+                                        {
+                                            if (!HasOpenMachineSession(db, machine.Id))
+                                            {
+                                                var sessionStart = noSignalStart.AddMinutes(2);
+                                                db.MachineSessions.Add(new MachineSession
+                                                {
+                                                    MachineId = machine.Id,
+                                                    StartTime = sessionStart,
+                                                    IsActive = true,
+                                                    Status = MachineSessionStatus.MakineBaşlatılmadı
+                                                });
+                                                Console.WriteLine($"[STATU0] Makine {machine.Id} için statü 0 session açıldı (MakineBaşlatılmadı, 2 dk)");
+                                            }
+                                            _noSignalSince.Remove(machine.Id);
+                                        }
+                                        else
+                                        {
+                                            Console.WriteLine($"[WAIT] Makine {machine.Id} için statü 0 session bekliyor: {minutesPassed:F1} dakika geçti, 2 dk dolmadı.");
+                                        }
+                                    }
+                                }
+                                // Kararlı çalışıyor + event yok + session yok → tek session aç
+                                else if (isRunning && openEvent == null)
+                                {
+                                    if (_noSignalSince.ContainsKey(machine.Id))
+                                        _noSignalSince.Remove(machine.Id);
+
+                                    if (TryAddAktifMachineSession(db, machine.Id, now))
+                                        Console.WriteLine($"[STATU1] Makine {machine.Id} için statü 1 session açıldı (Makine çalışıyor)");
+                                }
+                                else if (isRunning && openEvent != null)
+                                {
+                                    // Açık event varken session yalnızca Handle ile (sebep/kilit)
+                                    await HandleMachineEventAsyncWithPlc(db, plcService, machine.Id, isRunning);
+                                }
+                                else if (_noSignalSince.ContainsKey(machine.Id) && (isRunning || openEvent != null))
+                                {
+                                    _noSignalSince.Remove(machine.Id);
+                                }
                             }
                         }
                         // Tüm makineler için işlemler bitti, şimdi SaveChanges
